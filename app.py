@@ -46,6 +46,7 @@ CREATOR_NAME = "M. Mehanethra"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
+TAVILY_ENABLED = os.getenv("TAVILY_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL", "gemini-2.5-flash"
@@ -88,7 +89,7 @@ SEARCH_INFLIGHT_WAIT_SECONDS = 45
 
 # Avoid repeatedly calling providers that have recently returned HTTP 429.
 PROVIDER_COOLDOWN_SECONDS = 60
-PROVIDER_COOLDOWN_MAX_SECONDS = 3600
+PROVIDER_COOLDOWN_MAX_SECONDS = 86400
 
 _SEARCH_CACHE = {}
 _SEARCH_IN_FLIGHT = {}
@@ -559,15 +560,17 @@ def search_web(message):
 
         all_results = []
 
-        # Tavily is the primary search provider.
-        for query in queries:
-            results = search_tavily(query, max_results=5)
-            all_results.extend(results)
+        # Free mode uses DuckDuckGo first. Tavily is only called when the
+        # owner explicitly sets TAVILY_ENABLED=true in Render Environment.
+        if TAVILY_ENABLED and TAVILY_API_KEY:
+            for query in queries:
+                results = search_tavily(query, max_results=5)
+                all_results.extend(results)
 
-        # DuckDuckGo is used if Tavily has no results.
+        # DuckDuckGo does not require an API key. It can still be blocked or
+        # rate-limited by the search service, so treat it as best-effort.
         if not all_results:
-            logger.info("Tavily returned no results. Trying DuckDuckGo.")
-
+            logger.info("Using DuckDuckGo search (no API key required).")
             for query in queries:
                 results = search_duckduckgo(query, max_results=5)
                 all_results.extend(results)
@@ -609,6 +612,36 @@ def search_web(message):
 # =========================================================
 # SEARCH CONTEXT
 # =========================================================
+
+def format_search_fallback_answer(results):
+    """Present raw search results honestly when all AI answer providers are down."""
+    if not results:
+        return (
+            "Uniteaa AI's answer providers are temporarily unavailable, "
+            "and the free web search did not return any results. "
+            "Please try again later."
+        )
+
+    lines = [
+        "Uniteaa AI's AI providers are temporarily unavailable. "
+        "I cannot generate an AI summary right now, but these are direct web search results. "
+        "Please open the sources to verify the information:",
+        ""
+    ]
+
+    for index, item in enumerate(results[:MAX_SEARCH_RESULTS], start=1):
+        title = safe_text(item.get("title")) or "Search result"
+        snippet = safe_text(item.get("content"))
+        url = safe_text(item.get("url"))
+        lines.append(f"{index}. {title}")
+        if snippet:
+            lines.append(snippet)
+        if url:
+            lines.append(f"Source: {url}")
+        lines.append("")
+
+    return "\n".join(lines).strip()
+
 
 def format_search_context(results):
     if not results:
@@ -891,11 +924,38 @@ def _duration_header_seconds(value):
     return sum(float(amount) * multipliers[unit] for amount, unit in matches)
 
 
-def _provider_cooldown_seconds(response):
-    """Choose a sensible cooldown from rate-limit headers, capped at one hour."""
+def _provider_cooldown_seconds(response, provider_name=""):
+    """Use provider retry headers and recognize daily-quota errors."""
     if response is not None:
         headers = response.headers
+        try:
+            payload = response.json()
+            payload_text = str(payload).lower()
+        except ValueError:
+            payload_text = safe_text(getattr(response, "text", "")).lower()
 
+        # Gemini's daily free-tier quota normally resets at midnight Pacific.
+        # If the response explicitly identifies a per-day quota, pause until then.
+        daily_markers = (
+            "perday", "per_day", "per day", "requestsperday",
+            "tokensperday", "requests_per_day", "tokens_per_day",
+            "daily quota", "tokens per day"
+        )
+        is_daily_quota = any(marker in payload_text for marker in daily_markers)
+
+        if provider_name == "Gemini" and is_daily_quota:
+            try:
+                from datetime import timedelta
+                pacific_now = datetime.now(ZoneInfo("America/Los_Angeles"))
+                next_midnight = (pacific_now + timedelta(days=1)).replace(
+                    hour=0, minute=0, second=5, microsecond=0
+                )
+                seconds_until_reset = (next_midnight - pacific_now).total_seconds()
+                return min(PROVIDER_COOLDOWN_MAX_SECONDS, max(60, seconds_until_reset))
+            except Exception:
+                return 6 * 60 * 60
+
+        # Prefer the provider's explicit Retry-After value when supplied.
         retry_after = _duration_header_seconds(headers.get("retry-after"))
         if retry_after is not None and retry_after > 0:
             return min(PROVIDER_COOLDOWN_MAX_SECONDS, max(1, retry_after))
@@ -919,7 +979,7 @@ def _provider_cooldown_seconds(response):
 
 
 def set_provider_cooldown(provider_name, response=None):
-    delay = _provider_cooldown_seconds(response)
+    delay = _provider_cooldown_seconds(response, provider_name)
     with _PROVIDER_COOLDOWN_LOCK:
         _PROVIDER_COOLDOWNS[provider_name] = time.monotonic() + delay
     return int(delay + 0.999)
@@ -1122,8 +1182,10 @@ def health():
         "gemini_configured": bool(GEMINI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
         "tavily_configured": bool(TAVILY_API_KEY),
+        "tavily_enabled": bool(TAVILY_ENABLED and TAVILY_API_KEY),
+        "duckduckgo_available": DDGS is not None,
         "duckduckgo_backup": DDGS is not None,
-        "live_web_search": bool(TAVILY_API_KEY or DDGS),
+        "live_web_search": bool(DDGS or (TAVILY_ENABLED and TAVILY_API_KEY)),
         "file_upload": True,
         "file_export": True,
         "image_understanding": True,
@@ -1205,10 +1267,35 @@ def chat():
             search_results
         )
 
-        answer, provider = generate_answer(
-            prompt,
-            image_data
-        )
+        try:
+            answer, provider = generate_answer(
+                prompt,
+                image_data
+            )
+        except (ProviderRateLimitError, RuntimeError) as provider_error:
+            # Do not pretend raw search snippets are an AI-generated answer.
+            # For ordinary text questions, search the web as a no-key fallback.
+            if image_data or file_text:
+                raise
+
+            logger.warning(
+                "AI providers unavailable; trying direct web-results fallback: %s",
+                safe_text(provider_error)[:180]
+            )
+
+            fallback_results = search_results or search_web(message)
+            if not fallback_results:
+                return make_json_error(
+                    "Gemini and Groq are temporarily unavailable, and DuckDuckGo "
+                    "did not return search results. No billing has been enabled. "
+                    "Please try again later.",
+                    503
+                )
+
+            answer = format_search_fallback_answer(fallback_results)
+            provider = "DuckDuckGo/Tavily direct search fallback"
+            search_results = fallback_results
+            should_search = True
 
         sources = [
             {
@@ -1226,6 +1313,7 @@ def chat():
             "search_attempted": should_search,
             "search_result_count": len(search_results),
             "sources": sources,
+            "degraded_mode": provider == "DuckDuckGo/Tavily direct search fallback",
             "error": False
         })
 
