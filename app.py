@@ -44,16 +44,11 @@ ASSISTANT_NAME = "Uniteaa AI"
 CREATOR_NAME = "M. Mehanethra"
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "").strip()
 
 GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL", "gemini-2.5-flash"
-).strip()
-
-OPENAI_MODEL = os.getenv(
-    "OPENAI_MODEL", "gpt-5.4-mini"
 ).strip()
 
 GROQ_MODEL = os.getenv(
@@ -66,7 +61,6 @@ GEMINI_URL = (
     + ":generateContent"
 )
 
-OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 TAVILY_URL = "https://api.tavily.com/search"
 
@@ -80,7 +74,6 @@ IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 # Connection timeout, response timeout.
 SEARCH_TIMEOUT = (3, 8)
 GEMINI_TIMEOUT = (5, 22)
-OPENAI_TIMEOUT = (5, 22)
 GROQ_TIMEOUT = (5, 22)
 
 MAX_FILE_TEXT = 50000
@@ -818,70 +811,6 @@ def ask_gemini(prompt, image_data=None):
 
 
 # =========================================================
-# OPENAI PROVIDER
-# =========================================================
-
-def ask_openai(prompt):
-    if not OPENAI_API_KEY:
-        raise RuntimeError("OpenAI API key is not configured.")
-
-    headers = {
-        "Authorization": f"Bearer {OPENAI_API_KEY}",
-        "Content-Type": "application/json"
-    }
-
-    payload = {
-        "model": OPENAI_MODEL,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are a helpful, accurate assistant. "
-                    "Never invent current information. "
-                    "Follow the user's requested answer length."
-                )
-            },
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ],
-        "max_completion_tokens": 4096
-    }
-
-    response = requests.post(
-        OPENAI_URL,
-        headers=headers,
-        json=payload,
-        timeout=OPENAI_TIMEOUT
-    )
-
-    response.raise_for_status()
-    data = response.json()
-
-    choices = data.get("choices", [])
-
-    if not choices:
-        raise RuntimeError("OpenAI returned no answer.")
-
-    answer = choices[0].get("message", {}).get("content", "")
-
-    if isinstance(answer, list):
-        answer = "\n".join(
-            item.get("text", "")
-            for item in answer
-            if isinstance(item, dict)
-        )
-
-    answer = safe_text(answer)
-
-    if not answer:
-        raise RuntimeError("OpenAI returned an empty answer.")
-
-    return answer
-
-
-# =========================================================
 # GROQ PROVIDER
 # =========================================================
 
@@ -1032,7 +961,6 @@ def safe_provider_error_details(response):
             value_text = safe_text(value)[:300]
             for secret in (
                 GEMINI_API_KEY,
-                OPENAI_API_KEY,
                 GROQ_API_KEY,
                 TAVILY_API_KEY
             ):
@@ -1061,7 +989,6 @@ def safe_provider_error_details(response):
 def generate_answer(prompt, image_data=None):
     providers = [
         ("Gemini", lambda: ask_gemini(prompt, image_data)),
-        ("OpenAI", lambda: ask_openai(prompt)),
         ("Groq", lambda: ask_groq(prompt))
     ]
 
@@ -1190,11 +1117,9 @@ def health():
         "creator": CREATOR_NAME,
         "status": "online",
         "primary_model": GEMINI_MODEL,
-        "openai_model": OPENAI_MODEL,
         "backup_model": GROQ_MODEL,
-        "provider_order": ["Gemini", "OpenAI", "Groq"],
+        "provider_order": ["Gemini", "Groq"],
         "gemini_configured": bool(GEMINI_API_KEY),
-        "openai_configured": bool(OPENAI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
         "tavily_configured": bool(TAVILY_API_KEY),
         "duckduckgo_backup": DDGS is not None,
