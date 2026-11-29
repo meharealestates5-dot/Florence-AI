@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -407,6 +406,7 @@ button:disabled {
  .tools .action { flex-basis:calc(50% - 6px); }
  .composer { padding:7px; }
  .message { font-size:13px; }
+
  .usage-counter {
   max-width:145px;
   overflow:hidden;
@@ -433,11 +433,12 @@ button:disabled {
 
 <header>
  <span>Uniteaa AI</span>
+
  <div class="header-right">
   <span
    id="usageCounter"
    class="usage-counter"
-   title="Normal chat has no daily app limit. Live Search is limited to five uses per day in this browser."
+   title="Normal chat has no daily limit. Live Search has five uses per day."
   >Loading Live Search allowance...</span>
 
   <span class="online">● Online</span>
@@ -510,7 +511,7 @@ button:disabled {
 </div>
 
 <div id="status">
- Normal chat is available without a daily app limit. Turn on Live Search to use up to 5 searches per day.
+ Normal chat has no daily limit. Turn on Live Search to use up to five searches per day.
 </div>
 
 </section>
@@ -530,17 +531,25 @@ let recognition = null;
 function updateUsageDisplay(usage) {
  if (!usage || !usageCounter) return;
 
- const remaining = Number(usage.live_search_remaining ?? 5);
- const limit = Number(usage.live_search_daily_limit ?? 5);
+ const remaining = Number(
+  usage.live_search_remaining ?? 5
+ );
+
+ const limit = Number(
+  usage.live_search_daily_limit ?? 5
+ );
 
  usageCounter.textContent =
   `Live searches: ${remaining}/${limit} left today`;
 
  usageCounter.title =
-  "Normal AI chat has no daily app limit. Live Search is limited to " +
-  limit + " uses per day in this browser.";
+  "Normal AI chat has no daily limit. Live Search is limited to " +
+  limit + " uses per day.";
 
- usageCounter.classList.toggle("limit-used", remaining <= 0);
+ usageCounter.classList.toggle(
+  "limit-used",
+  remaining <= 0
+ );
 
  if (remaining <= 0) {
   statusText.textContent =
@@ -561,6 +570,7 @@ async function refreshUsage() {
 
   const usage = await response.json();
   updateUsageDisplay(usage);
+
  } catch (error) {
   console.warn("Could not refresh usage status:", error);
  }
@@ -573,7 +583,8 @@ function addMessage(text,type,sources=[]) {
 
  const who = document.createElement("div");
  who.className = "who";
- who.textContent = type === "user" ? "YOU" : "UNITEAA AI";
+ who.textContent =
+  type === "user" ? "YOU" : "UNITEAA AI";
 
  const content = document.createElement("div");
  content.textContent = text;
@@ -594,15 +605,19 @@ function addMessage(text,type,sources=[]) {
    try {
     const url = new URL(source.url);
 
-    if (!['http:','https:'].includes(url.protocol)) return;
+    if (!["http:","https:"].includes(url.protocol)) {
+     return;
+    }
 
     const link = document.createElement("a");
     link.href = url.href;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.textContent = source.title || url.hostname;
+    link.textContent =
+     source.title || url.hostname;
 
     sourceBox.appendChild(link);
+
    } catch (e) {}
   });
 
@@ -626,6 +641,23 @@ function showFileName() {
 }
 
 
+function getServerErrorMessage(data,status) {
+ if (data && typeof data.answer === "string" && data.answer.trim()) {
+  return data.answer;
+ }
+
+ if (data && typeof data.reply === "string" && data.reply.trim()) {
+  return data.reply;
+ }
+
+ if (data && typeof data.error === "string" && data.error.trim()) {
+  return data.error;
+ }
+
+ return "Server error: " + status;
+}
+
+
 async function sendMessage() {
  const message = input.value.trim();
  const file = fileInput.files[0];
@@ -641,11 +673,12 @@ async function sendMessage() {
 
  formData.append("message",message);
 
+ const liveSearchEnabled =
+  document.getElementById("liveSearch").checked;
+
  formData.append(
   "live_search",
-  document.getElementById("liveSearch").checked
-   ? "true"
-   : "false"
+  liveSearchEnabled ? "true" : "false"
  );
 
  if (file) {
@@ -656,7 +689,10 @@ async function sendMessage() {
  fileInput.value = "";
  showFileName();
 
- statusText.textContent = "Uniteaa AI is thinking...";
+ statusText.textContent =
+  liveSearchEnabled
+   ? "Uniteaa AI is searching and thinking..."
+   : "Uniteaa AI is thinking...";
 
  const btn = document.getElementById("sendBtn");
  btn.disabled = true;
@@ -680,15 +716,15 @@ async function sendMessage() {
    );
   }
 
-  // When the five daily Live Searches are used,
-  // switch Live Search OFF but keep normal chat available.
   if (
    response.status === 429 &&
    data.limit_reached &&
    data.limit_type === "live_search"
   ) {
-   const limitMessage = data.answer ||
-    "You have used today's five Live Searches. Turn Live Search OFF to continue normal chat.";
+   const limitMessage =
+    typeof data.answer === "string"
+     ? data.answer
+     : "You have used today's five Live Searches. Turn Live Search OFF to continue normal chat.";
 
    addMessage(limitMessage,"ai");
    updateUsageDisplay(data.usage);
@@ -696,14 +732,14 @@ async function sendMessage() {
    document.getElementById("liveSearch").checked = false;
 
    statusText.textContent =
-    "Live Search limit reached. Live Search is now OFF; normal chat is still available.";
+    "Live Search limit reached. Live Search is now OFF. Normal chat is still available.";
 
    return;
   }
 
   if (!response.ok) {
    throw new Error(
-    data.error || data.answer || "Server error: " + response.status
+    getServerErrorMessage(data,response.status)
    );
   }
 
@@ -739,9 +775,9 @@ async function sendMessage() {
   }
 
   if (typeof gtag === "function") {
-   gtag('event','chat_response_received',{
-    provider: data.provider || 'unknown',
-    live_search_used: data.live_search_used ? 'yes' : 'no'
+   gtag("event","chat_response_received",{
+    provider: data.provider || "unknown",
+    live_search_used: data.live_search_used ? "yes" : "no"
    });
   }
 
@@ -749,13 +785,15 @@ async function sendMessage() {
    statusText.textContent =
     "Answer received · Live search used · Provider: " +
     (data.provider || "AI");
+
   } else if (data.search_attempted) {
    statusText.textContent =
-    "Answer received · No live search results were found · Provider: " +
+    "Answer received · No relevant live search results were found · Provider: " +
     (data.provider || "AI");
+
   } else {
    statusText.textContent =
-    "Answer received · Provider: " +
+    "Answer received · Normal AI chat · Provider: " +
     (data.provider || "AI");
   }
 
@@ -768,7 +806,8 @@ async function sendMessage() {
    "ai"
   );
 
-  statusText.textContent = "Request failed. Please try again.";
+  statusText.textContent =
+   "Request failed. Please try again.";
 
  } finally {
   btn.disabled = false;
@@ -802,7 +841,8 @@ function startVoice() {
  const originalText = input.value.trim();
 
  recognition.onstart = () => {
-  statusText.textContent = "Listening... Speak now.";
+  statusText.textContent =
+   "Listening... Speak now.";
 
   document.getElementById("voiceBtn").textContent =
    "🎙 Listening";
@@ -816,7 +856,8 @@ function startVoice() {
    i < event.results.length;
    i++
   ) {
-   const transcript = event.results[i][0].transcript;
+   const transcript =
+    event.results[i][0].transcript;
 
    if (event.results[i].isFinal) {
     finalText += transcript + " ";
@@ -830,7 +871,8 @@ function startVoice() {
  };
 
  recognition.onerror = event => {
-  statusText.textContent = "Voice error: " + event.error;
+  statusText.textContent =
+   "Voice error: " + event.error;
  };
 
  recognition.onend = () => {
@@ -850,7 +892,8 @@ function startVoice() {
  try {
   recognition.start();
  } catch (error) {
-  statusText.textContent = "Could not start voice input.";
+  statusText.textContent =
+   "Could not start voice input.";
  }
 }
 
@@ -877,11 +920,13 @@ function speakLastAnswer() {
  utterance.rate = 1;
 
  utterance.onstart = () => {
-  statusText.textContent = "Reading answer aloud...";
+  statusText.textContent =
+   "Reading answer aloud...";
  };
 
  utterance.onend = () => {
-  statusText.textContent = "Finished reading.";
+  statusText.textContent =
+   "Finished reading.";
  };
 
  window.speechSynthesis.speak(utterance);
@@ -897,7 +942,8 @@ function stopSpeaking() {
   try { recognition.stop(); } catch (e) {}
  }
 
- statusText.textContent = "Voice playback stopped.";
+ statusText.textContent =
+  "Voice playback stopped.";
 }
 
 
@@ -928,7 +974,7 @@ async function downloadAnswer(format) {
    } catch (e) {}
 
    throw new Error(
-    error.error || "Download failed."
+    getServerErrorMessage(error,response.status)
    );
   }
 
@@ -965,7 +1011,9 @@ function newChat() {
   "ai"
  );
 
- statusText.textContent = "New chat started.";
+ statusText.textContent =
+  "New chat started.";
+
  refreshUsage();
 }
 
@@ -982,8 +1030,9 @@ input.addEventListener("keydown",event => {
  }
 });
 
-window.addEventListener("load", refreshUsage);
-window.addEventListener("pageshow", refreshUsage);
+
+window.addEventListener("load",refreshUsage);
+window.addEventListener("pageshow",refreshUsage);
 </script>
 
 </body>
