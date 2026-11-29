@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -106,12 +105,39 @@ header {
  display:flex;
  justify-content:space-between;
  align-items:center;
+ gap:12px;
+}
+
+.header-right {
+ display:flex;
+ align-items:center;
+ justify-content:flex-end;
+ gap:12px;
+ min-width:0;
 }
 
 .online {
  font-size:12px;
  color:#8fe0b0;
  font-weight:normal;
+ white-space:nowrap;
+}
+
+.usage-counter {
+ font-size:12px;
+ color:#c5dcf5;
+ font-weight:normal;
+ background:#142943;
+ border:1px solid #294968;
+ border-radius:20px;
+ padding:6px 10px;
+ white-space:nowrap;
+}
+
+.usage-counter.limit-used {
+ color:#ffd49b;
+ border-color:#805b2e;
+ background:#382918;
 }
 
 #chat {
@@ -274,11 +300,15 @@ button:disabled {
  }
 
  header {
-  height:54px;
-  min-height:54px;
-  padding:10px 14px;
+  height:58px;
+  min-height:58px;
+  padding:9px 12px;
   font-size:18px;
  }
+
+ .header-right { gap:6px; }
+ .usage-counter { font-size:10px; padding:5px 7px; }
+ .online { font-size:10px; }
 
  #chat {
   width:100%;
@@ -370,12 +400,17 @@ button:disabled {
 @media screen and (max-width:380px) {
  header {
   font-size:16px;
-  padding:9px;
+  padding:8px;
  }
 
  .tools .action { flex-basis:calc(50% - 6px); }
  .composer { padding:7px; }
  .message { font-size:13px; }
+ .usage-counter {
+  max-width:145px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+ }
 }
 </style>
 </head>
@@ -397,7 +432,10 @@ button:disabled {
 
 <header>
  <span>Uniteaa AI</span>
- <span class="online">● Online</span>
+ <div class="header-right">
+  <span id="usageCounter" class="usage-counter">Loading free questions...</span>
+  <span class="online">● Online</span>
+ </div>
 </header>
 
 <section id="chat" aria-live="polite">
@@ -477,9 +515,46 @@ const chat = document.getElementById("chat");
 const input = document.getElementById("message");
 const statusText = document.getElementById("status");
 const fileInput = document.getElementById("fileInput");
+const usageCounter = document.getElementById("usageCounter");
 
 let lastAnswer = "";
 let recognition = null;
+
+
+function updateUsageDisplay(usage) {
+ if (!usage || !usageCounter) return;
+
+ const remaining = Number(usage.remaining ?? 0);
+ const limit = Number(usage.daily_limit ?? 3);
+
+ usageCounter.textContent =
+  `Free questions: ${remaining}/${limit} left today`;
+
+ usageCounter.classList.toggle("limit-used", remaining <= 0);
+
+ if (remaining <= 0) {
+  statusText.textContent =
+   "You have used today's free questions. Your allowance resets at midnight India time.";
+ }
+}
+
+
+async function refreshUsage() {
+ try {
+  const response = await fetch("/usage", {
+   method: "GET",
+   cache: "no-store",
+   credentials: "same-origin"
+  });
+
+  if (!response.ok) return;
+
+  const usage = await response.json();
+  updateUsageDisplay(usage);
+ } catch (error) {
+  console.warn("Could not refresh usage status:", error);
+ }
+}
 
 
 function addMessage(text,type,sources=[]) {
@@ -509,7 +584,7 @@ function addMessage(text,type,sources=[]) {
    try {
     const url = new URL(source.url);
 
-    if (!["http:","https:"].includes(url.protocol)) return;
+    if (!['http:','https:'].includes(url.protocol)) return;
 
     const link = document.createElement("a");
     link.href = url.href;
@@ -552,9 +627,7 @@ async function sendMessage() {
  );
 
  const formData = new FormData();
-
  formData.append("message",message);
-
  formData.append(
   "live_search",
   document.getElementById("liveSearch").checked
@@ -578,7 +651,8 @@ async function sendMessage() {
  try {
   const response = await fetch("/chat",{
    method:"POST",
-   body:formData
+   body:formData,
+   credentials:"same-origin"
   });
 
   const raw = await response.text();
@@ -588,14 +662,24 @@ async function sendMessage() {
    data = JSON.parse(raw);
   } catch (error) {
    throw new Error(
-    "The server returned an invalid response: " +
-    raw.slice(0,250)
+    "The server returned an invalid response: " + raw.slice(0,250)
    );
+  }
+
+  // Handle the daily free-question limit separately from provider errors.
+  if (response.status === 429 && data.limit_reached) {
+   const limitMessage = data.answer ||
+    "You have used today's free questions. Please come back tomorrow.";
+
+   addMessage(limitMessage,"ai");
+   updateUsageDisplay(data.usage);
+   statusText.textContent = limitMessage;
+   return;
   }
 
   if (!response.ok) {
    throw new Error(
-    data.error || "Server error: " + response.status
+    data.error || data.answer || "Server error: " + response.status
    );
   }
 
@@ -623,11 +707,16 @@ async function sendMessage() {
    data.sources || []
   );
 
-  // Count successful AI responses without sending message text.
+  if (data.usage) {
+   updateUsageDisplay(data.usage);
+  } else {
+   await refreshUsage();
+  }
+
   if (typeof gtag === "function") {
-   gtag("event","chat_response_received",{
-    provider: data.provider || "unknown",
-    live_search_used: data.live_search_used ? "yes" : "no"
+   gtag('event','chat_response_received',{
+    provider: data.provider || 'unknown',
+    live_search_used: data.live_search_used ? 'yes' : 'no'
    });
   }
 
@@ -649,8 +738,7 @@ async function sendMessage() {
   console.error("Uniteaa AI error:",error);
 
   addMessage(
-   "Sorry, I couldn't complete your request.\n\n" +
-   error.message,
+   "Sorry, I couldn't complete your request.\n\n" + error.message,
    "ai"
   );
 
@@ -659,6 +747,7 @@ async function sendMessage() {
  } finally {
   btn.disabled = false;
   input.focus();
+  await refreshUsage();
  }
 }
 
@@ -688,18 +777,13 @@ function startVoice() {
 
  recognition.onstart = () => {
   statusText.textContent = "Listening... Speak now.";
-  document.getElementById("voiceBtn").textContent =
-   "🎙 Listening";
+  document.getElementById("voiceBtn").textContent = "🎙 Listening";
  };
 
  recognition.onresult = event => {
   let interim = "";
 
-  for (
-   let i = event.resultIndex;
-   i < event.results.length;
-   i++
-  ) {
+  for (let i = event.resultIndex; i < event.results.length; i++) {
    const transcript = event.results[i][0].transcript;
 
    if (event.results[i].isFinal) {
@@ -709,8 +793,7 @@ function startVoice() {
    }
   }
 
-  input.value =
-   (originalText + " " + finalText + interim).trim();
+  input.value = (originalText + " " + finalText + interim).trim();
  };
 
  recognition.onerror = event => {
@@ -718,16 +801,13 @@ function startVoice() {
  };
 
  recognition.onend = () => {
-  input.value =
-   (originalText + " " + finalText).trim();
+  input.value = (originalText + " " + finalText).trim();
 
   statusText.textContent = finalText.trim()
    ? "Voice added to your message."
    : "Voice dictation stopped.";
 
-  document.getElementById("voiceBtn").textContent =
-   "🎤 Dictate";
-
+  document.getElementById("voiceBtn").textContent = "🎤 Dictate";
   input.focus();
  };
 
@@ -741,22 +821,18 @@ function startVoice() {
 
 function speakLastAnswer() {
  if (!lastAnswer) {
-  statusText.textContent =
-   "There is no answer to read aloud yet.";
+  statusText.textContent = "There is no answer to read aloud yet.";
   return;
  }
 
  if (!("speechSynthesis" in window)) {
-  statusText.textContent =
-   "Voice output is not supported.";
+  statusText.textContent = "Voice output is not supported.";
   return;
  }
 
  window.speechSynthesis.cancel();
 
- const utterance =
-  new SpeechSynthesisUtterance(lastAnswer);
-
+ const utterance = new SpeechSynthesisUtterance(lastAnswer);
  utterance.lang = "en-IN";
  utterance.rate = 1;
 
@@ -787,29 +863,26 @@ function stopSpeaking() {
 
 async function downloadAnswer(format) {
  if (!lastAnswer) {
-  statusText.textContent =
-   "There is no answer to download yet.";
+  statusText.textContent = "There is no answer to download yet.";
   return;
  }
 
- const endpoint =
-  format === "txt" ? "/download" : "/export/" + format;
+ const endpoint = format === "txt"
+  ? "/download"
+  : "/export/" + format;
 
  try {
   const response = await fetch(endpoint,{
    method:"POST",
    headers:{"Content-Type":"application/json"},
-   body:JSON.stringify({answer:lastAnswer})
+   body:JSON.stringify({answer:lastAnswer}),
+   credentials:"same-origin"
   });
 
   if (!response.ok) {
    let error = {};
-
    try { error = await response.json(); } catch (e) {}
-
-   throw new Error(
-    error.error || "Download failed."
-   );
+   throw new Error(error.error || "Download failed.");
   }
 
   const blob = await response.blob();
@@ -824,9 +897,7 @@ async function downloadAnswer(format) {
   link.remove();
 
   setTimeout(() => URL.revokeObjectURL(url),1000);
-
-  statusText.textContent =
-   format.toUpperCase() + " downloaded.";
+  statusText.textContent = format.toUpperCase() + " downloaded.";
 
  } catch (error) {
   statusText.textContent = error.message;
@@ -836,7 +907,6 @@ async function downloadAnswer(format) {
 
 function newChat() {
  stopSpeaking();
-
  chat.innerHTML = "";
  lastAnswer = "";
 
@@ -846,6 +916,7 @@ function newChat() {
  );
 
  statusText.textContent = "New chat started.";
+ refreshUsage();
 }
 
 
@@ -855,14 +926,15 @@ function clearChat() {
 
 
 input.addEventListener("keydown",event => {
- if (
-  event.key === "Enter" &&
-  !event.shiftKey
- ) {
+ if (event.key === "Enter" && !event.shiftKey) {
   event.preventDefault();
   sendMessage();
  }
 });
+
+// Show this browser's daily free-question allowance on page load.
+window.addEventListener("load", refreshUsage);
+window.addEventListener("pageshow", refreshUsage);
 </script>
 
 </body>
