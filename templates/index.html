@@ -1,1039 +1,488 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#08111f">
-<meta name="description" content="Uniteaa AI is an AI assistant for answering questions, live web search, document understanding and more.">
+<meta name="description" content="Uniteaa AI - Your AI assistant for chat, live search and document understanding.">
 <meta name="robots" content="index, follow">
-
 <title>Uniteaa AI - Your AI Assistant</title>
-
-<!-- Google Analytics -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-YRGYVZD0YR"></script>
-<script>
-window.dataLayer = window.dataLayer || [];
-function gtag(){dataLayer.push(arguments);}
-gtag('js', new Date());
-gtag('config', 'G-YRGYVZD0YR');
-</script>
 
 <style>
 :root {
- --bg:#08111f;
- --panel:#0d1a2b;
- --panel2:#122238;
- --line:#243b58;
- --text:#f4f7ff;
- --muted:#9db2cc;
- --blue:#2878d0;
- --blue2:#18375a;
+  --bg:#08111f;
+  --panel:#101c2d;
+  --panel2:#17263a;
+  --text:#edf4ff;
+  --muted:#9aabc1;
+  --accent:#62a8ff;
+  --border:#26384f;
+  --user:#174a78;
+  --assistant:#14243a;
+  --danger:#ff7777;
 }
-
 * { box-sizing:border-box; }
-
-html,body {
- width:100%;
- height:100%;
- margin:0;
- overflow:hidden;
-}
-
 body {
- font-family:Arial,sans-serif;
- background:var(--bg);
- color:var(--text);
- display:flex;
- height:100vh;
- height:100dvh;
-}
-
-button,textarea,input { font:inherit; }
-button { cursor:pointer; }
-
-.sidebar {
- width:245px;
- flex-shrink:0;
- background:var(--panel);
- padding:20px;
- display:flex;
- flex-direction:column;
- gap:12px;
- border-right:1px solid var(--line);
-}
-
-.logo {
- font-size:25px;
- font-weight:bold;
- margin:3px 0 18px;
-}
-
-.logo span { color:#75b7ff; }
-
-.side-btn,.action {
- background:#172943;
- color:white;
- border:1px solid #2a4362;
- padding:11px 13px;
- border-radius:10px;
-}
-
-.side-btn:hover,.action:hover { background:#24466d; }
-
-.creator {
- margin-top:auto;
- color:var(--muted);
- font-size:13px;
- line-height:1.6;
-}
-
-.main {
- flex:1;
- min-width:0;
- min-height:0;
- display:flex;
- flex-direction:column;
-}
-
-header {
- height:64px;
- flex-shrink:0;
- padding:18px 24px;
- border-bottom:1px solid #1d2c42;
- font-size:20px;
- font-weight:bold;
- display:flex;
- justify-content:space-between;
- align-items:center;
- gap:12px;
-}
-
-.header-right {
- display:flex;
- align-items:center;
- justify-content:flex-end;
- gap:12px;
- min-width:0;
-}
-
-.online {
- font-size:12px;
- color:#8fe0b0;
- font-weight:normal;
- white-space:nowrap;
-}
-
-.usage-counter {
- font-size:12px;
- color:#c5dcf5;
- font-weight:normal;
- background:#142943;
- border:1px solid #294968;
- border-radius:20px;
- padding:6px 10px;
- white-space:nowrap;
-}
-
-.usage-counter.limit-used {
- color:#ffd49b;
- border-color:#805b2e;
- background:#382918;
-}
-
-#chat {
- flex:1;
- min-height:0;
- overflow-y:auto;
- padding:22px;
-}
-
-.message {
- max-width:900px;
- margin:0 auto 18px;
- padding:15px 17px;
- border-radius:13px;
- line-height:1.65;
- white-space:pre-wrap;
- overflow-wrap:anywhere;
-}
-
-.user { background:var(--blue2); }
-
-.ai {
- background:var(--panel2);
- border:1px solid #203650;
-}
-
-.who {
- color:#8ebeff;
- font-size:12px;
- margin-bottom:6px;
- font-weight:bold;
-}
-
-.sources {
- margin-top:12px;
- padding-top:10px;
- border-top:1px solid #34506d;
- font-size:13px;
-}
-
-.sources a {
- display:block;
- color:#8fc4ff;
- margin-top:6px;
- overflow-wrap:anywhere;
-}
-
-.composer {
- padding:14px 20px 16px;
- border-top:1px solid #1d2c42;
- background:#0b1727;
- flex-shrink:0;
-}
-
-.input-row {
- max-width:1000px;
- margin:auto;
- display:flex;
- gap:9px;
- align-items:flex-end;
-}
-
-textarea {
- flex:1;
- min-width:0;
- resize:vertical;
- min-height:52px;
- max-height:160px;
- padding:15px;
- color:white;
- background:#14243a;
- border:1px solid #2c4564;
- border-radius:12px;
- font:inherit;
-}
-
-textarea:focus { outline:2px solid #2878d0; }
-
-.action {
- font-size:14px;
- white-space:nowrap;
-}
-
-.send {
- background:var(--blue);
- font-weight:bold;
- border-color:var(--blue);
- min-height:52px;
- padding:0 20px;
-}
-
-.send:hover { background:#398be5; }
-
-.tools {
- max-width:1000px;
- margin:10px auto 0;
- display:flex;
- flex-wrap:wrap;
- gap:8px;
- align-items:center;
-}
-
-.toggle {
- display:flex;
- align-items:center;
- gap:6px;
- color:#c3d2e5;
- font-size:13px;
- padding:7px 9px;
- background:#122238;
- border:1px solid #2c4564;
- border-radius:9px;
-}
-
-.toggle input { accent-color:#398be5; }
-
-#fileName {
- color:#a9bdd6;
- font-size:12px;
- max-width:220px;
- overflow:hidden;
- text-overflow:ellipsis;
-}
-
-#status {
- color:#9db5d1;
- font-size:12px;
- margin-top:9px;
- text-align:center;
- min-height:15px;
-}
-
-#fileInput { display:none; }
-
-button:disabled {
- opacity:.55;
- cursor:not-allowed;
-}
-
-@media screen and (max-width:700px) {
- html,body {
-  width:100%;
-  height:100%;
-  overflow:hidden;
- }
-
- body {
+  margin:0;
+  background:var(--bg);
+  color:var(--text);
+  font-family:Arial,Helvetica,sans-serif;
   height:100vh;
-  height:100dvh;
-  min-width:0;
- }
-
- .sidebar { display:none !important; }
-
- .main {
-  width:100%;
-  max-width:100%;
-  min-width:0;
-  min-height:0;
- }
-
- header {
-  height:58px;
-  min-height:58px;
-  padding:9px 12px;
-  font-size:18px;
- }
-
- .header-right { gap:6px; }
- .usage-counter { font-size:10px; padding:5px 7px; }
- .online { font-size:10px; }
-
- #chat {
-  width:100%;
-  min-width:0;
-  padding:12px;
- }
-
- .message {
-  width:100%;
-  max-width:100%;
-  padding:12px;
-  margin-bottom:12px;
-  font-size:14px;
-  overflow-wrap:anywhere;
-  word-break:break-word;
- }
-
- .composer {
-  width:100%;
-  min-width:0;
-  padding:9px;
-  padding-bottom:max(9px,env(safe-area-inset-bottom));
- }
-
- .input-row {
-  width:100%;
-  display:flex;
-  flex-wrap:nowrap;
-  gap:7px;
- }
-
- textarea {
-  flex:1;
-  width:0;
-  min-width:0;
-  min-height:48px;
-  max-height:110px;
-  padding:12px;
-  font-size:16px;
-  resize:none;
- }
-
- .send {
-  min-height:48px;
-  padding:0 14px;
- }
-
- .tools {
-  width:100%;
-  max-width:100%;
-  display:flex;
-  flex-wrap:wrap;
-  gap:6px;
-  justify-content:center;
-  max-height:112px;
-  overflow-y:auto;
-  padding:2px;
- }
-
- .tools .action {
-  flex:1 1 calc(33.333% - 8px);
-  min-width:0;
-  max-width:100%;
-  padding:9px 5px;
-  font-size:12px;
-  white-space:normal;
-  overflow-wrap:anywhere;
- }
-
- .toggle {
-  flex:1 1 auto;
-  justify-content:center;
-  font-size:12px;
- }
-
- #fileName {
-  max-width:100%;
-  flex:1 1 100%;
-  text-align:center;
- }
-
- #status {
-  font-size:11px;
-  line-height:1.4;
-  margin-top:7px;
- }
-}
-
-@media screen and (max-width:380px) {
- header {
-  font-size:16px;
-  padding:8px;
- }
-
- .tools .action { flex-basis:calc(50% - 6px); }
- .composer { padding:7px; }
- .message { font-size:13px; }
-
- .usage-counter {
-  max-width:145px;
   overflow:hidden;
-  text-overflow:ellipsis;
- }
+}
+button,input,textarea { font:inherit; }
+button { cursor:pointer; }
+.app { display:flex;height:100vh;width:100%; }
+.sidebar {
+  width:260px;background:#0c1727;border-right:1px solid var(--border);
+  padding:20px;display:flex;flex-direction:column;gap:18px;
+}
+.brand { font-size:23px;font-weight:800;letter-spacing:.3px; }
+.brand span { color:var(--accent); }
+.tagline { color:var(--muted);font-size:12px;margin-top:-13px; }
+.new-chat {
+  border:1px solid var(--border);background:var(--panel);
+  color:var(--text);padding:12px;border-radius:10px;text-align:left;
+}
+.usage-card {
+  background:var(--panel);border:1px solid var(--border);
+  padding:13px;border-radius:12px;font-size:13px;line-height:1.7;
+}
+.usage-number { color:var(--accent);font-weight:bold; }
+.side-note { color:var(--muted);font-size:12px;line-height:1.6;margin-top:auto; }
+.main { flex:1;min-width:0;display:flex;flex-direction:column;height:100vh; }
+.topbar {
+  min-height:65px;padding:14px 22px;border-bottom:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+}
+.topbar-title { font-weight:700; }
+.status { color:#8fd6aa;font-size:12px; }
+.chat-area {
+  flex:1;overflow-y:auto;padding:25px max(18px,calc((100% - 850px)/2));
+}
+.welcome { text-align:center;margin:12vh auto 35px;max-width:620px; }
+.welcome h1 { font-size:34px;margin-bottom:10px; }
+.welcome p { color:var(--muted);line-height:1.6; }
+.message {
+  max-width:850px;margin:0 auto 18px;padding:15px 17px;
+  border-radius:15px;line-height:1.6;white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.message.user { background:var(--user);margin-left:auto; }
+.message.assistant { background:var(--assistant);border:1px solid var(--border); }
+.message-label { color:#a9caff;font-size:11px;font-weight:bold;margin-bottom:6px; }
+.message-content { font-size:14px; }
+.sources { margin-top:12px;padding-top:10px;border-top:1px solid var(--border); }
+.sources a { color:#8fc4ff;display:block;font-size:12px;margin:6px 0;overflow-wrap:anywhere; }
+.message-actions { display:flex;gap:7px;flex-wrap:wrap;margin-top:12px; }
+.small-btn {
+  color:var(--muted);background:#1a2c43;border:1px solid var(--border);
+  border-radius:7px;padding:6px 9px;font-size:11px;
+}
+.composer-wrap {
+  padding:12px 18px 18px;border-top:1px solid var(--border);
+  background:#0a1524;
+}
+.composer { max-width:850px;margin:auto; }
+.tools { display:flex;align-items:center;gap:13px;flex-wrap:wrap;margin-bottom:10px; }
+.tools label,.tools button { color:var(--muted);font-size:12px; }
+.tools input[type=checkbox] { accent-color:var(--accent); }
+.tool-btn {
+  background:var(--panel);border:1px solid var(--border);
+  color:var(--text);padding:7px 10px;border-radius:8px;
+}
+.input-row {
+  display:flex;align-items:flex-end;gap:10px;background:var(--panel);
+  border:1px solid var(--border);border-radius:15px;padding:10px;
+}
+#messageInput {
+  flex:1;min-width:0;resize:none;max-height:180px;min-height:42px;
+  background:transparent;border:0;outline:0;color:var(--text);
+  padding:10px;font-size:14px;
+}
+.send-btn {
+  background:var(--accent);color:#061426;border:0;
+  border-radius:10px;padding:12px 17px;font-weight:bold;
+}
+.send-btn:disabled { opacity:.5;cursor:not-allowed; }
+.hint { color:var(--muted);font-size:11px;margin:9px 3px 0; }
+.notice { color:#ffcf86;font-size:12px;margin:8px 3px; }
+#fileName { color:#8fc4ff;font-size:12px; }
+#fileInput { display:none; }
+@media(max-width:700px) {
+  .sidebar { display:none; }
+  .topbar { padding:12px 15px; }
+  .chat-area { padding:18px 12px; }
+  .welcome { margin-top:10vh; }
+  .welcome h1 { font-size:27px; }
+  .composer-wrap { padding:10px; }
+  .tools { gap:9px; }
+  .message { padding:13px; }
 }
 </style>
 </head>
 
 <body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">Uniteaa <span>AI</span></div>
+    <div class="tagline">Your intelligent assistant</div>
 
-<aside class="sidebar">
- <div class="logo">Uniteaa <span>AI</span></div>
- <button class="side-btn" onclick="newChat()">＋ New Chat</button>
- <button class="side-btn" onclick="clearChat()">Clear Chat</button>
+    <button class="new-chat" onclick="newChat()">＋ New Chat</button>
 
- <div class="creator">
-  Created by<br>
-  <b>M. Mehanethra</b>
- </div>
-</aside>
+    <div class="usage-card">
+      <strong>Daily Live Search</strong>
+      <div><span id="remaining" class="usage-number">5</span> / <span id="dailyLimit">5</span> remaining</div>
+      <div id="usageMessage">Normal AI chat is unlimited.</div>
+    </div>
 
-<main class="main">
+    <div class="side-note">
+      Created by <strong>M. Mehanethra</strong><br>
+      Uniteaa AI<br><br>
+      Normal AI chat: Unlimited<br>
+      Live Search: 5 uses per day
+    </div>
+  </aside>
 
-<header>
- <span>Uniteaa AI</span>
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">Uniteaa AI</div>
+      <div class="status">● Online</div>
+    </header>
 
- <div class="header-right">
-  <span
-   id="usageCounter"
-   class="usage-counter"
-   title="Normal chat has no daily limit. Live Search has five uses per day."
-  >Loading Live Search allowance...</span>
+    <section class="chat-area" id="chatArea">
+      <div class="welcome" id="welcome">
+        <h1>Welcome to Uniteaa AI</h1>
+        <p>Ask questions, explore ideas, understand documents and use Live Search for current information.</p>
+      </div>
+    </section>
 
-  <span class="online">● Online</span>
- </div>
-</header>
+    <section class="composer-wrap">
+      <div class="composer">
+        <div class="tools">
+          <label>
+            <input type="checkbox" id="liveSearch">
+            Live Search
+          </label>
 
-<section id="chat" aria-live="polite">
- <div class="message ai">
-  <div class="who">UNITEAA AI</div>
-  <div>Hello! I am Uniteaa AI. How can I help you today?</div>
- </div>
-</section>
+          <button class="tool-btn" onclick="document.getElementById('fileInput').click()">＋ Upload file</button>
+          <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp">
+          <span id="fileName"></span>
 
-<section class="composer">
+          <button class="tool-btn" onclick="startVoice()">🎙 Dictate</button>
+          <button class="tool-btn" onclick="stopVoice()">Stop voice</button>
+        </div>
 
-<div class="input-row">
- <textarea
-  id="message"
-  placeholder="Message Uniteaa AI..."
-  rows="1"
- ></textarea>
-
- <button
-  class="action send"
-  id="sendBtn"
-  onclick="sendMessage()"
- >Send</button>
+        <div class="input-row">
+          <textarea id="messageInput" rows="1" placeholder="Message Uniteaa AI..."></textarea>
+          <button class="send-btn" id="sendButton" onclick="sendMessage()">Send</button>
+        </div>
+        <div class="hint">Normal chat is unlimited. Live Search is limited to five uses per day.</div>
+        <div class="notice" id="notice" role="status"></div>
+      </div>
+    </section>
+  </main>
 </div>
-
-<div class="tools">
-
- <button
-  class="action"
-  onclick="document.getElementById('fileInput').click()"
- >📎 Upload file</button>
-
- <input
-  id="fileInput"
-  type="file"
-  accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp"
-  onchange="showFileName()"
- >
-
- <button
-  class="action"
-  id="voiceBtn"
-  onclick="startVoice()"
- >🎤 Dictate</button>
-
- <button
-  class="action"
-  onclick="speakLastAnswer()"
- >🔊 Read answer</button>
-
- <button
-  class="action"
-  onclick="stopSpeaking()"
- >■ Stop voice</button>
-
- <label class="toggle">
-  <input id="liveSearch" type="checkbox">
-  Live search (5/day)
- </label>
-
- <button class="action" onclick="downloadAnswer('txt')">TXT</button>
- <button class="action" onclick="downloadAnswer('pdf')">PDF</button>
- <button class="action" onclick="downloadAnswer('docx')">DOCX</button>
-
- <span id="fileName"></span>
-</div>
-
-<div id="status">
- Normal chat has no daily limit. Turn on Live Search to use up to five searches per day.
-</div>
-
-</section>
-</main>
 
 <script>
-const chat = document.getElementById("chat");
-const input = document.getElementById("message");
-const statusText = document.getElementById("status");
+const chatArea = document.getElementById("chatArea");
+const input = document.getElementById("messageInput");
+const sendButton = document.getElementById("sendButton");
+const liveSearch = document.getElementById("liveSearch");
 const fileInput = document.getElementById("fileInput");
-const usageCounter = document.getElementById("usageCounter");
+const fileName = document.getElementById("fileName");
+const notice = document.getElementById("notice");
 
+let selectedFile = null;
 let lastAnswer = "";
-let recognition = null;
-
-
-function updateUsageDisplay(usage) {
- if (!usage || !usageCounter) return;
-
- const remaining = Number(
-  usage.live_search_remaining ?? 5
- );
-
- const limit = Number(
-  usage.live_search_daily_limit ?? 5
- );
-
- usageCounter.textContent =
-  `Live searches: ${remaining}/${limit} left today`;
-
- usageCounter.title =
-  "Normal AI chat has no daily limit. Live Search is limited to " +
-  limit + " uses per day.";
-
- usageCounter.classList.toggle(
-  "limit-used",
-  remaining <= 0
- );
-
- if (remaining <= 0) {
-  statusText.textContent =
-   "Today's Live Search limit is used. Normal AI chat is still available with Live Search OFF.";
- }
-}
-
 
 async function refreshUsage() {
- try {
-  const response = await fetch("/usage", {
-   method: "GET",
-   cache: "no-store",
-   credentials: "same-origin"
-  });
-
-  if (!response.ok) return;
-
-  const usage = await response.json();
-  updateUsageDisplay(usage);
-
- } catch (error) {
-  console.warn("Could not refresh usage status:", error);
- }
+  try {
+    const response = await fetch("/usage", {cache:"no-store"});
+    if (!response.ok) return;
+    const usage = await response.json();
+    updateUsageDisplay(usage);
+  } catch (error) {
+    console.warn("Usage refresh failed", error);
+  }
 }
 
+function updateUsageDisplay(usage) {
+  const remaining = Number(usage.live_search_remaining ?? 5);
+  const limit = Number(usage.live_search_daily_limit ?? 5);
 
-function addMessage(text,type,sources=[]) {
- const box = document.createElement("div");
- box.className = "message " + type;
+  document.getElementById("remaining").textContent = remaining;
+  document.getElementById("dailyLimit").textContent = limit;
 
- const who = document.createElement("div");
- who.className = "who";
- who.textContent =
-  type === "user" ? "YOU" : "UNITEAA AI";
+  document.getElementById("usageMessage").textContent =
+    remaining > 0
+      ? "Normal AI chat is unlimited."
+      : "Today's Live Search limit is used. Normal chat continues.";
 
- const content = document.createElement("div");
- content.textContent = text;
+  if (remaining <= 0) {
+    liveSearch.checked = false;
+    liveSearch.disabled = true;
+  } else {
+    liveSearch.disabled = false;
+  }
+}
 
- box.append(who,content);
+function addMessage(role, content, sources = []) {
+  const welcome = document.getElementById("welcome");
+  if (welcome) welcome.remove();
 
- if (sources && sources.length) {
-  const sourceBox = document.createElement("div");
-  sourceBox.className = "sources";
+  const wrapper = document.createElement("div");
+  wrapper.className = "message " + role;
 
-  const heading = document.createElement("b");
-  heading.textContent = "Sources";
-  sourceBox.appendChild(heading);
+  const label = document.createElement("div");
+  label.className = "message-label";
+  label.textContent = role === "user" ? "YOU" : "UNIT EAA AI".replace(" ", "");
+  wrapper.appendChild(label);
 
-  sources.forEach(source => {
-   if (!source.url) return;
+  const body = document.createElement("div");
+  body.className = "message-content";
+  body.textContent = content;
+  wrapper.appendChild(body);
 
-   try {
-    const url = new URL(source.url);
+  if (role === "assistant") {
+    lastAnswer = content;
 
-    if (!["http:","https:"].includes(url.protocol)) {
-     return;
+    if (sources && sources.length) {
+      const sourceBox = document.createElement("div");
+      sourceBox.className = "sources";
+      const heading = document.createElement("strong");
+      heading.textContent = "Sources";
+      sourceBox.appendChild(heading);
+
+      sources.forEach(source => {
+        if (!source.url) return;
+        const link = document.createElement("a");
+        link.href = source.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = source.title || source.url;
+        sourceBox.appendChild(link);
+      });
+      wrapper.appendChild(sourceBox);
     }
 
-    const link = document.createElement("a");
-    link.href = url.href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent =
-     source.title || url.hostname;
+    const actions = document.createElement("div");
+    actions.className = "message-actions";
 
-    sourceBox.appendChild(link);
+    const read = document.createElement("button");
+    read.className = "small-btn";
+    read.textContent = "🔊 Read answer";
+    read.onclick = () => speakText(content);
 
-   } catch (e) {}
-  });
+    const stop = document.createElement("button");
+    stop.className = "small-btn";
+    stop.textContent = "■ Stop";
+    stop.onclick = stopVoice;
 
-  if (sourceBox.children.length > 1) {
-   box.appendChild(sourceBox);
+    const txt = document.createElement("button");
+    txt.className = "small-btn";
+    txt.textContent = "TXT";
+    txt.onclick = () => exportAnswer("txt", content);
+
+    const pdf = document.createElement("button");
+    pdf.className = "small-btn";
+    pdf.textContent = "PDF";
+    pdf.onclick = () => exportAnswer("pdf", content);
+
+    const docx = document.createElement("button");
+    docx.className = "small-btn";
+    docx.textContent = "DOCX";
+    docx.onclick = () => exportAnswer("docx", content);
+
+    actions.append(read, stop, txt, pdf, docx);
+    wrapper.appendChild(actions);
   }
- }
 
- chat.appendChild(box);
- chat.scrollTop = chat.scrollHeight;
-
- return content;
+  chatArea.appendChild(wrapper);
+  chatArea.scrollTop = chatArea.scrollHeight;
 }
-
-
-function showFileName() {
- const file = fileInput.files[0];
-
- document.getElementById("fileName").textContent =
-  file ? file.name : "";
-}
-
-
-function getServerErrorMessage(data,status) {
- if (data && typeof data.answer === "string" && data.answer.trim()) {
-  return data.answer;
- }
-
- if (data && typeof data.reply === "string" && data.reply.trim()) {
-  return data.reply;
- }
-
- if (data && typeof data.error === "string" && data.error.trim()) {
-  return data.error;
- }
-
- return "Server error: " + status;
-}
-
 
 async function sendMessage() {
- const message = input.value.trim();
- const file = fileInput.files[0];
+  const message = input.value.trim();
 
- if (!message && !file) return;
+  if (!message && !selectedFile) {
+    input.focus();
+    return;
+  }
 
- addMessage(
-  message + (file ? "\n📎 " + file.name : ""),
-  "user"
- );
+  const wantsLiveSearch = liveSearch.checked;
 
- const formData = new FormData();
+  if (wantsLiveSearch &&
+      Number(document.getElementById("remaining").textContent) <= 0) {
+    liveSearch.checked = false;
+    notice.textContent =
+      "You have used today's five Live Searches. Turn Live Search OFF to continue normal chat.";
+    return;
+  }
 
- formData.append("message",message);
+  addMessage("user", message || "Please examine the uploaded file.");
+  input.value = "";
+  input.style.height = "42px";
+  sendButton.disabled = true;
+  sendButton.textContent = "Thinking...";
+  notice.textContent = "";
 
- const liveSearchEnabled =
-  document.getElementById("liveSearch").checked;
+  const formData = new FormData();
+  formData.append("message", message);
+  formData.append("live_search", wantsLiveSearch ? "true" : "false");
 
- formData.append(
-  "live_search",
-  liveSearchEnabled ? "true" : "false"
- );
-
- if (file) {
-  formData.append("file",file);
- }
-
- input.value = "";
- fileInput.value = "";
- showFileName();
-
- statusText.textContent =
-  liveSearchEnabled
-   ? "Uniteaa AI is searching and thinking..."
-   : "Uniteaa AI is thinking...";
-
- const btn = document.getElementById("sendBtn");
- btn.disabled = true;
-
- try {
-  const response = await fetch("/chat",{
-   method:"POST",
-   body:formData,
-   credentials:"same-origin"
-  });
-
-  const raw = await response.text();
-  let data;
+  if (selectedFile) {
+    formData.append("file", selectedFile);
+  }
 
   try {
-   data = JSON.parse(raw);
+    const response = await fetch("/chat", {
+      method:"POST",
+      body:formData
+    });
+
+    const data = await response.json();
+
+    if (data.usage) updateUsageDisplay(data.usage);
+    else await refreshUsage();
+
+    if (data.live_search_limit_reached) {
+      liveSearch.checked = false;
+      liveSearch.disabled = true;
+      notice.textContent =
+        "You have used today's five Live Searches. Turn Live Search OFF to continue normal chat.";
+    }
+
+    if (!response.ok) {
+      addMessage("assistant", data.error || "Sorry, something went wrong.");
+      if (data.detail) console.error(data.detail);
+    } else {
+      addMessage("assistant", data.answer || "No answer was returned.", data.sources || []);
+    }
+
   } catch (error) {
-   throw new Error(
-    "The server returned an invalid response: " +
-    raw.slice(0,250)
-   );
+    addMessage("assistant", "Unable to connect to Uniteaa AI. Please try again.");
+    console.error(error);
+  } finally {
+    selectedFile = null;
+    fileInput.value = "";
+    fileName.textContent = "";
+    sendButton.disabled = false;
+    sendButton.textContent = "Send";
+    input.focus();
   }
-
-  if (
-   response.status === 429 &&
-   data.limit_reached &&
-   data.limit_type === "live_search"
-  ) {
-   const limitMessage =
-    typeof data.answer === "string"
-     ? data.answer
-     : "You have used today's five Live Searches. Turn Live Search OFF to continue normal chat.";
-
-   addMessage(limitMessage,"ai");
-   updateUsageDisplay(data.usage);
-
-   document.getElementById("liveSearch").checked = false;
-
-   statusText.textContent =
-    "Live Search limit reached. Live Search is now OFF. Normal chat is still available.";
-
-   return;
-  }
-
-  if (!response.ok) {
-   throw new Error(
-    getServerErrorMessage(data,response.status)
-   );
-  }
-
-  const answer =
-   data.answer ||
-   data.reply ||
-   data.response ||
-   data.output ||
-   data.content ||
-   data.result ||
-   "";
-
-  if (typeof answer !== "string" || !answer.trim()) {
-   console.error("Unexpected response:",data);
-
-   throw new Error(
-    "The server did not return an answer. Please check the server logs."
-   );
-  }
-
-  lastAnswer = answer.trim();
-
-  addMessage(
-   lastAnswer,
-   "ai",
-   data.sources || []
-  );
-
-  if (data.usage) {
-   updateUsageDisplay(data.usage);
-  } else {
-   await refreshUsage();
-  }
-
-  if (typeof gtag === "function") {
-   gtag("event","chat_response_received",{
-    provider: data.provider || "unknown",
-    live_search_used: data.live_search_used ? "yes" : "no"
-   });
-  }
-
-  if (data.live_search_used) {
-   statusText.textContent =
-    "Answer received · Live search used · Provider: " +
-    (data.provider || "AI");
-
-  } else if (data.search_attempted) {
-   statusText.textContent =
-    "Answer received · No relevant live search results were found · Provider: " +
-    (data.provider || "AI");
-
-  } else {
-   statusText.textContent =
-    "Answer received · Normal AI chat · Provider: " +
-    (data.provider || "AI");
-  }
-
- } catch (error) {
-  console.error("Uniteaa AI error:",error);
-
-  addMessage(
-   "Sorry, I couldn't complete your request.\n\n" +
-   error.message,
-   "ai"
-  );
-
-  statusText.textContent =
-   "Request failed. Please try again.";
-
- } finally {
-  btn.disabled = false;
-  input.focus();
-  await refreshUsage();
- }
 }
-
-
-function startVoice() {
- const SpeechRecognition =
-  window.SpeechRecognition ||
-  window.webkitSpeechRecognition;
-
- if (!SpeechRecognition) {
-  statusText.textContent =
-   "Voice dictation is not supported. Try Chrome or Edge.";
-  return;
- }
-
- if (recognition) {
-  try { recognition.stop(); } catch (e) {}
- }
-
- recognition = new SpeechRecognition();
- recognition.lang = "en-IN";
- recognition.interimResults = true;
- recognition.continuous = false;
-
- let finalText = "";
- const originalText = input.value.trim();
-
- recognition.onstart = () => {
-  statusText.textContent =
-   "Listening... Speak now.";
-
-  document.getElementById("voiceBtn").textContent =
-   "🎙 Listening";
- };
-
- recognition.onresult = event => {
-  let interim = "";
-
-  for (
-   let i = event.resultIndex;
-   i < event.results.length;
-   i++
-  ) {
-   const transcript =
-    event.results[i][0].transcript;
-
-   if (event.results[i].isFinal) {
-    finalText += transcript + " ";
-   } else {
-    interim += transcript;
-   }
-  }
-
-  input.value =
-   (originalText + " " + finalText + interim).trim();
- };
-
- recognition.onerror = event => {
-  statusText.textContent =
-   "Voice error: " + event.error;
- };
-
- recognition.onend = () => {
-  input.value =
-   (originalText + " " + finalText).trim();
-
-  statusText.textContent = finalText.trim()
-   ? "Voice added to your message."
-   : "Voice dictation stopped.";
-
-  document.getElementById("voiceBtn").textContent =
-   "🎤 Dictate";
-
-  input.focus();
- };
-
- try {
-  recognition.start();
- } catch (error) {
-  statusText.textContent =
-   "Could not start voice input.";
- }
-}
-
-
-function speakLastAnswer() {
- if (!lastAnswer) {
-  statusText.textContent =
-   "There is no answer to read aloud yet.";
-  return;
- }
-
- if (!("speechSynthesis" in window)) {
-  statusText.textContent =
-   "Voice output is not supported.";
-  return;
- }
-
- window.speechSynthesis.cancel();
-
- const utterance =
-  new SpeechSynthesisUtterance(lastAnswer);
-
- utterance.lang = "en-IN";
- utterance.rate = 1;
-
- utterance.onstart = () => {
-  statusText.textContent =
-   "Reading answer aloud...";
- };
-
- utterance.onend = () => {
-  statusText.textContent =
-   "Finished reading.";
- };
-
- window.speechSynthesis.speak(utterance);
-}
-
-
-function stopSpeaking() {
- if ("speechSynthesis" in window) {
-  window.speechSynthesis.cancel();
- }
-
- if (recognition) {
-  try { recognition.stop(); } catch (e) {}
- }
-
- statusText.textContent =
-  "Voice playback stopped.";
-}
-
-
-async function downloadAnswer(format) {
- if (!lastAnswer) {
-  statusText.textContent =
-   "There is no answer to download yet.";
-  return;
- }
-
- const endpoint = format === "txt"
-  ? "/download"
-  : "/export/" + format;
-
- try {
-  const response = await fetch(endpoint,{
-   method:"POST",
-   headers:{"Content-Type":"application/json"},
-   body:JSON.stringify({answer:lastAnswer}),
-   credentials:"same-origin"
-  });
-
-  if (!response.ok) {
-   let error = {};
-
-   try {
-    error = await response.json();
-   } catch (e) {}
-
-   throw new Error(
-    getServerErrorMessage(error,response.status)
-   );
-  }
-
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "uniteaa_ai_answer." + format;
-
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-
-  setTimeout(() => URL.revokeObjectURL(url),1000);
-
-  statusText.textContent =
-   format.toUpperCase() + " downloaded.";
-
- } catch (error) {
-  statusText.textContent = error.message;
- }
-}
-
 
 function newChat() {
- stopSpeaking();
-
- chat.innerHTML = "";
- lastAnswer = "";
-
- addMessage(
-  "Hello! I am Uniteaa AI. How can I help you today?",
-  "ai"
- );
-
- statusText.textContent =
-  "New chat started.";
-
- refreshUsage();
+  chatArea.innerHTML = `
+    <div class="welcome" id="welcome">
+      <h1>Welcome to Uniteaa AI</h1>
+      <p>Ask questions, explore ideas, understand documents and use Live Search for current information.</p>
+    </div>`;
+  input.value = "";
+  selectedFile = null;
+  fileInput.value = "";
+  fileName.textContent = "";
+  notice.textContent = "";
+  stopVoice();
 }
 
-
-function clearChat() {
- newChat();
-}
-
-
-input.addEventListener("keydown",event => {
- if (event.key === "Enter" && !event.shiftKey) {
-  event.preventDefault();
-  sendMessage();
- }
+fileInput.addEventListener("change", () => {
+  selectedFile = fileInput.files[0] || null;
+  fileName.textContent = selectedFile ? selectedFile.name : "";
 });
 
+input.addEventListener("input", () => {
+  input.style.height = "42px";
+  input.style.height = Math.min(input.scrollHeight, 180) + "px";
+});
 
-window.addEventListener("load",refreshUsage);
-window.addEventListener("pageshow",refreshUsage);
+input.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    sendMessage();
+  }
+});
+
+async function exportAnswer(format, content) {
+  try {
+    const endpoint = format === "txt"
+      ? "/download"
+      : "/export/" + format;
+
+    const response = await fetch(endpoint, {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({
+        content:content,
+        filename:"uniteaa-answer"
+      })
+    });
+
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || "Export failed.");
+    }
+
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "uniteaa-answer." + format;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    notice.textContent = error.message;
+  }
+}
+
+function speakText(text) {
+  if (!("speechSynthesis" in window)) {
+    notice.textContent = "Speech reading is not supported in this browser.";
+    return;
+  }
+  stopVoice();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "en-IN";
+  speechSynthesis.speak(utterance);
+}
+
+function stopVoice() {
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
+
+function startVoice() {
+  const SpeechRecognition =
+    window.SpeechRecognition || window.webkitSpeechRecognition;
+
+  if (!SpeechRecognition) {
+    notice.textContent = "Voice input is not supported in this browser.";
+    return;
+  }
+
+  const recognition = new SpeechRecognition();
+  recognition.lang = "en-IN";
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+
+  recognition.onresult = event => {
+    input.value += (input.value ? " " : "") +
+      event.results[0][0].transcript;
+    input.dispatchEvent(new Event("input"));
+  };
+
+  recognition.onerror = () => {
+    notice.textContent = "Voice input could not be completed.";
+  };
+
+  recognition.start();
+}
+
+window.addEventListener("load", refreshUsage);
+window.addEventListener("pageshow", refreshUsage);
 </script>
-
 </body>
 </html>
