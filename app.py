@@ -177,7 +177,7 @@ def get_extension(filename):
 
 
 class ProviderRateLimitError(RuntimeError):
-    """Raised when every available text AI provider returns HTTP 429."""
+    """Raised when every available text AI provider is temporarily unavailable."""
 
 
 def make_json_error(message, status=500):
@@ -1067,7 +1067,7 @@ def generate_answer(prompt, image_data=None):
 
     errors = []
     eligible_provider_count = 0
-    rate_limited_or_cooling_count = 0
+    temporarily_unavailable_count = 0
 
     for provider_name, provider_call in providers:
 
@@ -1080,12 +1080,12 @@ def generate_answer(prompt, image_data=None):
         cooldown_remaining = get_provider_cooldown_remaining(provider_name)
         if cooldown_remaining:
             message = (
-                f"{provider_name} skipped during rate-limit cooldown "
+                f"{provider_name} skipped during provider cooldown "
                 f"({cooldown_remaining}s remaining)."
             )
             logger.warning("%s", message)
             errors.append(message)
-            rate_limited_or_cooling_count += 1
+            temporarily_unavailable_count += 1
             continue
 
         logger.info("Trying AI provider: %s", provider_name)
@@ -1101,9 +1101,14 @@ def generate_answer(prompt, image_data=None):
                 return answer, provider_name
 
         except requests.exceptions.Timeout:
-            message = f"{provider_name} request timed out."
+            cooldown = set_provider_cooldown(provider_name)
+            message = (
+                f"{provider_name} request timed out; "
+                f"cooldown={cooldown}s."
+            )
             logger.warning(message)
             errors.append(message)
+            temporarily_unavailable_count += 1
 
         except requests.exceptions.HTTPError as exc:
             response = exc.response
@@ -1114,9 +1119,9 @@ def generate_answer(prompt, image_data=None):
             )
 
             message = f"{provider_name} HTTP error: {status}"
-            if status == 429:
+            if status in (429, 503):
                 cooldown = set_provider_cooldown(provider_name, response)
-                rate_limited_or_cooling_count += 1
+                temporarily_unavailable_count += 1
                 logger.error(
                     "%s; cooldown=%ss; %s",
                     message,
@@ -1147,16 +1152,17 @@ def generate_answer(prompt, image_data=None):
             "Gemini could not process this image. Please try again later."
         )
 
+    # If every provider is rate-limited, overloaded, timed out, or cooling down,
+    # report a temporary service-unavailable response instead of an HTTP 500.
     if (
         eligible_provider_count > 0
-        and rate_limited_or_cooling_count == eligible_provider_count
+        and temporarily_unavailable_count == eligible_provider_count
     ):
         raise ProviderRateLimitError(
-            "All configured AI providers are temporarily rate-limited "
-            "or have reached their usage quotas. Uniteaa AI will pause "
-            "calls to those providers briefly and retry after their "
-            "rate-limit cooldowns. Please try again later or check the "
-            "provider usage/billing dashboards."
+            "Uniteaa AI's answer providers are temporarily unavailable. "
+            "The live search may have succeeded, but no AI provider could "
+            "generate the answer just now. Uniteaa AI will retry providers "
+            "after their cooldowns. Please try again shortly."
         )
 
     raise RuntimeError(
