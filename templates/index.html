@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -433,7 +434,12 @@ button:disabled {
 <header>
  <span>Uniteaa AI</span>
  <div class="header-right">
-  <span id="usageCounter" class="usage-counter">Loading free questions...</span>
+  <span
+   id="usageCounter"
+   class="usage-counter"
+   title="Normal chat has no daily app limit. Live Search is limited to five uses per day in this browser."
+  >Loading Live Search allowance...</span>
+
   <span class="online">● Online</span>
  </div>
 </header>
@@ -492,8 +498,8 @@ button:disabled {
  >■ Stop voice</button>
 
  <label class="toggle">
-  <input id="liveSearch" type="checkbox" checked>
-  Live search
+  <input id="liveSearch" type="checkbox">
+  Live search (5/day)
  </label>
 
  <button class="action" onclick="downloadAnswer('txt')">TXT</button>
@@ -504,7 +510,7 @@ button:disabled {
 </div>
 
 <div id="status">
- Type a message, dictate, or upload a document or image.
+ Normal chat is available without a daily app limit. Turn on Live Search to use up to 5 searches per day.
 </div>
 
 </section>
@@ -524,17 +530,21 @@ let recognition = null;
 function updateUsageDisplay(usage) {
  if (!usage || !usageCounter) return;
 
- const remaining = Number(usage.remaining ?? 0);
- const limit = Number(usage.daily_limit ?? 3);
+ const remaining = Number(usage.live_search_remaining ?? 5);
+ const limit = Number(usage.live_search_daily_limit ?? 5);
 
  usageCounter.textContent =
-  `Free questions: ${remaining}/${limit} left today`;
+  `Live searches: ${remaining}/${limit} left today`;
+
+ usageCounter.title =
+  "Normal AI chat has no daily app limit. Live Search is limited to " +
+  limit + " uses per day in this browser.";
 
  usageCounter.classList.toggle("limit-used", remaining <= 0);
 
  if (remaining <= 0) {
   statusText.textContent =
-   "You have used today's free questions. Your allowance resets at midnight India time.";
+   "Today's Live Search limit is used. Normal AI chat is still available with Live Search OFF.";
  }
 }
 
@@ -610,6 +620,7 @@ function addMessage(text,type,sources=[]) {
 
 function showFileName() {
  const file = fileInput.files[0];
+
  document.getElementById("fileName").textContent =
   file ? file.name : "";
 }
@@ -627,7 +638,9 @@ async function sendMessage() {
  );
 
  const formData = new FormData();
+
  formData.append("message",message);
+
  formData.append(
   "live_search",
   document.getElementById("liveSearch").checked
@@ -662,18 +675,29 @@ async function sendMessage() {
    data = JSON.parse(raw);
   } catch (error) {
    throw new Error(
-    "The server returned an invalid response: " + raw.slice(0,250)
+    "The server returned an invalid response: " +
+    raw.slice(0,250)
    );
   }
 
-  // Handle the daily free-question limit separately from provider errors.
-  if (response.status === 429 && data.limit_reached) {
+  // When the five daily Live Searches are used,
+  // switch Live Search OFF but keep normal chat available.
+  if (
+   response.status === 429 &&
+   data.limit_reached &&
+   data.limit_type === "live_search"
+  ) {
    const limitMessage = data.answer ||
-    "You have used today's free questions. Please come back tomorrow.";
+    "You have used today's five Live Searches. Turn Live Search OFF to continue normal chat.";
 
    addMessage(limitMessage,"ai");
    updateUsageDisplay(data.usage);
-   statusText.textContent = limitMessage;
+
+   document.getElementById("liveSearch").checked = false;
+
+   statusText.textContent =
+    "Live Search limit reached. Live Search is now OFF; normal chat is still available.";
+
    return;
   }
 
@@ -694,6 +718,7 @@ async function sendMessage() {
 
   if (typeof answer !== "string" || !answer.trim()) {
    console.error("Unexpected response:",data);
+
    throw new Error(
     "The server did not return an answer. Please check the server logs."
    );
@@ -738,7 +763,8 @@ async function sendMessage() {
   console.error("Uniteaa AI error:",error);
 
   addMessage(
-   "Sorry, I couldn't complete your request.\n\n" + error.message,
+   "Sorry, I couldn't complete your request.\n\n" +
+   error.message,
    "ai"
   );
 
@@ -777,13 +803,19 @@ function startVoice() {
 
  recognition.onstart = () => {
   statusText.textContent = "Listening... Speak now.";
-  document.getElementById("voiceBtn").textContent = "🎙 Listening";
+
+  document.getElementById("voiceBtn").textContent =
+   "🎙 Listening";
  };
 
  recognition.onresult = event => {
   let interim = "";
 
-  for (let i = event.resultIndex; i < event.results.length; i++) {
+  for (
+   let i = event.resultIndex;
+   i < event.results.length;
+   i++
+  ) {
    const transcript = event.results[i][0].transcript;
 
    if (event.results[i].isFinal) {
@@ -793,7 +825,8 @@ function startVoice() {
    }
   }
 
-  input.value = (originalText + " " + finalText + interim).trim();
+  input.value =
+   (originalText + " " + finalText + interim).trim();
  };
 
  recognition.onerror = event => {
@@ -801,13 +834,16 @@ function startVoice() {
  };
 
  recognition.onend = () => {
-  input.value = (originalText + " " + finalText).trim();
+  input.value =
+   (originalText + " " + finalText).trim();
 
   statusText.textContent = finalText.trim()
    ? "Voice added to your message."
    : "Voice dictation stopped.";
 
-  document.getElementById("voiceBtn").textContent = "🎤 Dictate";
+  document.getElementById("voiceBtn").textContent =
+   "🎤 Dictate";
+
   input.focus();
  };
 
@@ -821,18 +857,22 @@ function startVoice() {
 
 function speakLastAnswer() {
  if (!lastAnswer) {
-  statusText.textContent = "There is no answer to read aloud yet.";
+  statusText.textContent =
+   "There is no answer to read aloud yet.";
   return;
  }
 
  if (!("speechSynthesis" in window)) {
-  statusText.textContent = "Voice output is not supported.";
+  statusText.textContent =
+   "Voice output is not supported.";
   return;
  }
 
  window.speechSynthesis.cancel();
 
- const utterance = new SpeechSynthesisUtterance(lastAnswer);
+ const utterance =
+  new SpeechSynthesisUtterance(lastAnswer);
+
  utterance.lang = "en-IN";
  utterance.rate = 1;
 
@@ -863,7 +903,8 @@ function stopSpeaking() {
 
 async function downloadAnswer(format) {
  if (!lastAnswer) {
-  statusText.textContent = "There is no answer to download yet.";
+  statusText.textContent =
+   "There is no answer to download yet.";
   return;
  }
 
@@ -881,8 +922,14 @@ async function downloadAnswer(format) {
 
   if (!response.ok) {
    let error = {};
-   try { error = await response.json(); } catch (e) {}
-   throw new Error(error.error || "Download failed.");
+
+   try {
+    error = await response.json();
+   } catch (e) {}
+
+   throw new Error(
+    error.error || "Download failed."
+   );
   }
 
   const blob = await response.blob();
@@ -897,7 +944,9 @@ async function downloadAnswer(format) {
   link.remove();
 
   setTimeout(() => URL.revokeObjectURL(url),1000);
-  statusText.textContent = format.toUpperCase() + " downloaded.";
+
+  statusText.textContent =
+   format.toUpperCase() + " downloaded.";
 
  } catch (error) {
   statusText.textContent = error.message;
@@ -907,6 +956,7 @@ async function downloadAnswer(format) {
 
 function newChat() {
  stopSpeaking();
+
  chat.innerHTML = "";
  lastAnswer = "";
 
@@ -932,7 +982,6 @@ input.addEventListener("keydown",event => {
  }
 });
 
-// Show this browser's daily free-question allowance on page load.
 window.addEventListener("load", refreshUsage);
 window.addEventListener("pageshow", refreshUsage);
 </script>
