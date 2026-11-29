@@ -196,11 +196,13 @@ def creator_profile_answer(message):
     if any(term in text for term in ["who is m. mehanethra", "who is mehanethra", "about m. mehanethra", "about mehanethra"]):
         return (
             "M. Mehanethra is the founder and creator of Uniteaa AI. "
+            "The creator's father is K. Manoharan and mother is K. Marakatham. "
             "The creator's native place is Thanjavur, Tamil Nadu."
         )
 
     return (
         "Uniteaa AI was created by M. Mehanethra, who is its founder. "
+        "The creator's father is K. Manoharan and mother is K. Marakatham. "
         "The creator's native place is Thanjavur, Tamil Nadu."
     )
 
@@ -631,9 +633,10 @@ OFFICIAL UNITEAA AI CREATOR INFORMATION:
 - Creator's native place: Thanjavur, Tamil Nadu.
 - Creator's father: K. Manoharan.
 - Creator's mother: K. Marakatham.
-Use these facts when the user asks about Uniteaa AI, its founder, or its creator.
-Do not invent additional biography details. Do not disclose the creator's school
-or current living location.
+When asked for a general founder/creator biography, include the creator's
+father, mother, and native place. Use these facts when the user asks about Uniteaa AI,
+its founder, or its creator. Do not invent additional biography details.
+Do not disclose the creator's school or current living location.
 """
 
     prompt = f"""
