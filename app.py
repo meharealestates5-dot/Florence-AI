@@ -157,12 +157,52 @@ def get_extension(filename):
     return filename.rsplit(".", 1)[1].lower()
 
 
+class ProviderRateLimitError(RuntimeError):
+    """Raised when every available text AI provider returns HTTP 429."""
+
+
 def make_json_error(message, status=500):
     return jsonify({
         "answer": message,
         "reply": message,
         "error": True
     }), status
+
+
+def is_creator_question(message):
+    text = safe_text(message).lower()
+    phrases = [
+        "founder", "creator", "created you", "who made you",
+        "who built you", "who developed you", "your developer",
+        "your founder", "your creator", "about m. mehanethra",
+        "about mehanethra"
+    ]
+    return any(phrase in text for phrase in phrases)
+
+
+def creator_profile_answer(message):
+    """Answer known Uniteaa AI creator questions without an external provider."""
+    text = safe_text(message).lower()
+
+    if "father" in text:
+        return "The father of Uniteaa AI's creator, M. Mehanethra, is K. Manoharan."
+
+    if "mother" in text:
+        return "The mother of Uniteaa AI's creator, M. Mehanethra, is K. Marakatham."
+
+    if any(term in text for term in ["native place", "hometown", "which place", "from where"]):
+        return "The native place of Uniteaa AI's creator, M. Mehanethra, is Thanjavur, Tamil Nadu."
+
+    if any(term in text for term in ["who is m. mehanethra", "who is mehanethra", "about m. mehanethra", "about mehanethra"]):
+        return (
+            "M. Mehanethra is the founder and creator of Uniteaa AI. "
+            "The creator's native place is Thanjavur, Tamil Nadu."
+        )
+
+    return (
+        "Uniteaa AI was created by M. Mehanethra, who is its founder. "
+        "The creator's native place is Thanjavur, Tamil Nadu."
+    )
 
 
 def is_chief_minister_question(message):
@@ -584,10 +624,22 @@ Do not claim that all 28 names are verified if some are not.
 Do not stop after the first few states.
 """
 
+    creator_instructions = f"""
+OFFICIAL UNITEAA AI CREATOR INFORMATION:
+- Assistant/project name: {ASSISTANT_NAME}
+- Founder and creator: {CREATOR_NAME}
+- Creator's native place: Thanjavur, Tamil Nadu.
+- Creator's father: K. Manoharan.
+- Creator's mother: K. Marakatham.
+Use these facts when the user asks about Uniteaa AI, its founder, or its creator.
+Do not invent additional biography details. Do not disclose the creator's school
+or current living location.
+"""
+
     prompt = f"""
 You are {ASSISTANT_NAME}, a helpful and accurate AI assistant.
 
-Your creator is {CREATOR_NAME}.
+{creator_instructions}
 
 Today's date in India is {today}.
 
@@ -860,20 +912,31 @@ def generate_answer(prompt, image_data=None):
             )
 
             message = f"{provider_name} HTTP error: {status}"
-            logger.error("%s - %s", message, exc)
+            # Do not log the exception text: Gemini URLs can contain the API key.
+            logger.error("%s", message)
             errors.append(message)
 
         except Exception as exc:
             message = (
                 f"{provider_name} failed: {str(exc)[:250]}"
             )
-            logger.exception(message)
+            # Avoid printing request details or credentials in provider exceptions.
+            logger.warning("%s (%s)", message, type(exc).__name__)
             errors.append(message)
 
     if image_data:
         raise RuntimeError(
             "Image understanding is temporarily unavailable. "
             "Gemini could not process this image. Please try again later."
+        )
+
+    if errors and all("HTTP error: 429" in error for error in errors):
+        raise ProviderRateLimitError(
+            "All configured AI providers are temporarily rate-limited "
+            "or have reached their usage quotas. Please wait for the "
+            "provider limits to reset, or check the Gemini, OpenAI and "
+            "Groq usage/billing dashboards. No working features or API "
+            "settings have been changed."
         )
 
     raise RuntimeError(
@@ -960,6 +1023,21 @@ def chat():
                 or data.get("live_search") is True
             )
 
+        # Known creator facts are answered locally, so this works even
+        # when external AI providers are temporarily rate-limited.
+        if not file_text and not image_data and is_creator_question(message):
+            answer = creator_profile_answer(message)
+            return jsonify({
+                "answer": answer,
+                "reply": answer,
+                "provider": "Uniteaa AI creator profile",
+                "live_search_used": False,
+                "search_attempted": False,
+                "search_result_count": 0,
+                "sources": [],
+                "error": False
+            })
+
         should_search = (
             live_search_requested
             or is_live_question(message)
@@ -1002,6 +1080,10 @@ def chat():
 
     except ValueError as exc:
         return make_json_error(str(exc), 400)
+
+    except ProviderRateLimitError as exc:
+        logger.warning("All AI providers are rate-limited.")
+        return make_json_error(str(exc), 503)
 
     except requests.exceptions.Timeout:
         logger.exception("Chat request timed out.")
