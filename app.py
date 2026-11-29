@@ -3,6 +3,9 @@ import io
 import csv
 import base64
 import logging
+import re
+import threading
+import time
 import requests
 
 from datetime import datetime
@@ -81,8 +84,24 @@ OPENAI_TIMEOUT = (5, 22)
 GROQ_TIMEOUT = (5, 22)
 
 MAX_FILE_TEXT = 50000
-MAX_SEARCH_RESULTS = 15
-MAX_SEARCH_CONTENT_LENGTH = 2500
+MAX_SEARCH_RESULTS = 5
+MAX_SEARCH_CONTENT_LENGTH = 700
+
+# Live-search caching reduces repeat Tavily/DuckDuckGo calls for the same question.
+SEARCH_CACHE_TTL_SECONDS = 300
+SEARCH_CACHE_EMPTY_TTL_SECONDS = 30
+SEARCH_CACHE_MAX_ENTRIES = 256
+SEARCH_INFLIGHT_WAIT_SECONDS = 45
+
+# Avoid repeatedly calling providers that have recently returned HTTP 429.
+PROVIDER_COOLDOWN_SECONDS = 60
+PROVIDER_COOLDOWN_MAX_SECONDS = 3600
+
+_SEARCH_CACHE = {}
+_SEARCH_IN_FLIGHT = {}
+_SEARCH_CACHE_LOCK = threading.Lock()
+_PROVIDER_COOLDOWNS = {}
+_PROVIDER_COOLDOWN_LOCK = threading.Lock()
 
 INDIAN_STATES = [
     "Andhra Pradesh",
@@ -392,7 +411,7 @@ def prepare_search_queries(message):
 # TAVILY SEARCH
 # =========================================================
 
-def search_tavily(query, max_results=10):
+def search_tavily(query, max_results=5):
     if not TAVILY_API_KEY:
         return []
 
@@ -448,7 +467,7 @@ def search_tavily(query, max_results=10):
 # DUCKDUCKGO BACKUP SEARCH
 # =========================================================
 
-def search_duckduckgo(query, max_results=10):
+def search_duckduckgo(query, max_results=5):
     if DDGS is None:
         return []
 
@@ -510,39 +529,88 @@ def clean_search_results(results):
 
 
 def search_web(message):
-    queries = prepare_search_queries(message)
+    """Search once per normalized question and reuse recent results briefly."""
+    cache_key = " ".join(safe_text(message).casefold().split())
 
-    logger.info("Live search started for: %s", message[:150])
+    # If another request is already searching for this exact question,
+    # wait for it rather than issuing a duplicate external search.
+    while True:
+        with _SEARCH_CACHE_LOCK:
+            cached_entry = _SEARCH_CACHE.get(cache_key)
+            now = time.monotonic()
 
-    all_results = []
+            if cached_entry is not None:
+                expires_at, cached_results = cached_entry
+                if expires_at > now:
+                    logger.info("Live search cache hit.")
+                    return [dict(item) for item in cached_results]
+                _SEARCH_CACHE.pop(cache_key, None)
 
-    # Tavily is the primary search provider.
-    for query in queries:
-        results = search_tavily(
-            query,
-            max_results=10
-        )
-        all_results.extend(results)
+            in_flight = _SEARCH_IN_FLIGHT.get(cache_key)
+            if in_flight is None:
+                in_flight = threading.Event()
+                _SEARCH_IN_FLIGHT[cache_key] = in_flight
+                is_search_owner = True
+            else:
+                is_search_owner = False
 
-    # DuckDuckGo is used if Tavily has no results.
-    if not all_results:
-        logger.info("Tavily returned no results. Trying DuckDuckGo.")
+        if is_search_owner:
+            break
 
+        logger.info("Matching live search is already running; reusing its result.")
+        in_flight.wait(timeout=SEARCH_INFLIGHT_WAIT_SECONDS)
+
+    try:
+        queries = prepare_search_queries(message)
+        logger.info("Live search started for: %s", message[:150])
+
+        all_results = []
+
+        # Tavily is the primary search provider.
         for query in queries:
-            results = search_duckduckgo(
-                query,
-                max_results=10
-            )
+            results = search_tavily(query, max_results=5)
             all_results.extend(results)
 
-    cleaned = clean_search_results(all_results)
+        # DuckDuckGo is used if Tavily has no results.
+        if not all_results:
+            logger.info("Tavily returned no results. Trying DuckDuckGo.")
 
-    logger.info(
-        "Live search completed. Results: %s",
-        len(cleaned)
-    )
+            for query in queries:
+                results = search_duckduckgo(query, max_results=5)
+                all_results.extend(results)
 
-    return cleaned
+        cleaned = clean_search_results(all_results)
+
+        logger.info(
+            "Live search completed. Results: %s",
+            len(cleaned)
+        )
+
+        ttl = (
+            SEARCH_CACHE_TTL_SECONDS
+            if cleaned
+            else SEARCH_CACHE_EMPTY_TTL_SECONDS
+        )
+
+        with _SEARCH_CACHE_LOCK:
+            _SEARCH_CACHE[cache_key] = (
+                time.monotonic() + ttl,
+                [dict(item) for item in cleaned]
+            )
+
+            # Keep the cache bounded so traffic cannot grow memory indefinitely.
+            while len(_SEARCH_CACHE) > SEARCH_CACHE_MAX_ENTRIES:
+                oldest_key = next(iter(_SEARCH_CACHE))
+                _SEARCH_CACHE.pop(oldest_key, None)
+
+        return cleaned
+
+    finally:
+        # Always release waiters, including when a search provider raises.
+        with _SEARCH_CACHE_LOCK:
+            completed_event = _SEARCH_IN_FLIGHT.pop(cache_key, None)
+            if completed_event is not None:
+                completed_event.set()
 
 
 # =========================================================
@@ -872,6 +940,121 @@ def ask_groq(prompt):
 
 
 # =========================================================
+# PROVIDER RATE-LIMIT HELPERS
+# =========================================================
+
+def _duration_header_seconds(value):
+    """Parse common rate-limit durations such as '7.6s' or '2m59s'."""
+    value = safe_text(value).lower()
+    if not value:
+        return None
+
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+
+    matches = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", value)
+    if not matches:
+        return None
+
+    multipliers = {"ms": 0.001, "s": 1, "m": 60, "h": 3600}
+    return sum(float(amount) * multipliers[unit] for amount, unit in matches)
+
+
+def _provider_cooldown_seconds(response):
+    """Choose a sensible cooldown from rate-limit headers, capped at one hour."""
+    if response is not None:
+        headers = response.headers
+
+        retry_after = _duration_header_seconds(headers.get("retry-after"))
+        if retry_after is not None and retry_after > 0:
+            return min(PROVIDER_COOLDOWN_MAX_SECONDS, max(1, retry_after))
+
+        # If a provider identifies the exhausted bucket, use that bucket's reset.
+        if safe_text(headers.get("x-ratelimit-remaining-tokens")) == "0":
+            reset = _duration_header_seconds(
+                headers.get("x-ratelimit-reset-tokens")
+            )
+            if reset is not None and reset > 0:
+                return min(PROVIDER_COOLDOWN_MAX_SECONDS, max(1, reset))
+
+        if safe_text(headers.get("x-ratelimit-remaining-requests")) == "0":
+            reset = _duration_header_seconds(
+                headers.get("x-ratelimit-reset-requests")
+            )
+            if reset is not None and reset > 0:
+                return min(PROVIDER_COOLDOWN_MAX_SECONDS, max(1, reset))
+
+    return PROVIDER_COOLDOWN_SECONDS
+
+
+def set_provider_cooldown(provider_name, response=None):
+    delay = _provider_cooldown_seconds(response)
+    with _PROVIDER_COOLDOWN_LOCK:
+        _PROVIDER_COOLDOWNS[provider_name] = time.monotonic() + delay
+    return int(delay + 0.999)
+
+
+def get_provider_cooldown_remaining(provider_name):
+    with _PROVIDER_COOLDOWN_LOCK:
+        until = _PROVIDER_COOLDOWNS.get(provider_name)
+        if until is None:
+            return 0
+
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            _PROVIDER_COOLDOWNS.pop(provider_name, None)
+            return 0
+
+        return max(1, int(remaining + 0.999))
+
+
+def safe_provider_error_details(response):
+    """Log only selected response fields; never log URLs, request headers or keys."""
+    if response is None:
+        return "No response details available."
+
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+
+    error = payload.get("error", payload) if isinstance(payload, dict) else {}
+    details = []
+
+    if isinstance(error, dict):
+        for field in ("code", "type", "status", "message"):
+            value = error.get(field)
+            if value is None:
+                continue
+
+            value_text = safe_text(value)[:300]
+            for secret in (
+                GEMINI_API_KEY,
+                OPENAI_API_KEY,
+                GROQ_API_KEY,
+                TAVILY_API_KEY
+            ):
+                if secret:
+                    value_text = value_text.replace(secret, "[REDACTED]")
+            details.append(f"{field}={value_text}")
+
+    for header in (
+        "retry-after",
+        "x-ratelimit-remaining-requests",
+        "x-ratelimit-reset-requests",
+        "x-ratelimit-remaining-tokens",
+        "x-ratelimit-reset-tokens"
+    ):
+        value = response.headers.get(header)
+        if value is not None:
+            details.append(f"{header}={safe_text(value)[:80]}")
+
+    return "; ".join(details) if details else "No structured error details returned."
+
+
+# =========================================================
 # PROVIDER FALLBACK
 # =========================================================
 
@@ -883,11 +1066,26 @@ def generate_answer(prompt, image_data=None):
     ]
 
     errors = []
+    eligible_provider_count = 0
+    rate_limited_or_cooling_count = 0
 
     for provider_name, provider_call in providers:
 
         # Image understanding is supported by Gemini in this version.
         if image_data and provider_name != "Gemini":
+            continue
+
+        eligible_provider_count += 1
+
+        cooldown_remaining = get_provider_cooldown_remaining(provider_name)
+        if cooldown_remaining:
+            message = (
+                f"{provider_name} skipped during rate-limit cooldown "
+                f"({cooldown_remaining}s remaining)."
+            )
+            logger.warning("%s", message)
+            errors.append(message)
+            rate_limited_or_cooling_count += 1
             continue
 
         logger.info("Trying AI provider: %s", provider_name)
@@ -908,15 +1106,31 @@ def generate_answer(prompt, image_data=None):
             errors.append(message)
 
         except requests.exceptions.HTTPError as exc:
+            response = exc.response
             status = (
-                exc.response.status_code
-                if exc.response is not None
+                response.status_code
+                if response is not None
                 else "unknown"
             )
 
             message = f"{provider_name} HTTP error: {status}"
-            # Do not log the exception text: Gemini URLs can contain the API key.
-            logger.error("%s", message)
+            if status == 429:
+                cooldown = set_provider_cooldown(provider_name, response)
+                rate_limited_or_cooling_count += 1
+                logger.error(
+                    "%s; cooldown=%ss; %s",
+                    message,
+                    cooldown,
+                    safe_provider_error_details(response)
+                )
+            else:
+                # Do not log exception text: Gemini URLs can contain API keys.
+                logger.error(
+                    "%s | %s",
+                    message,
+                    safe_provider_error_details(response)
+                )
+
             errors.append(message)
 
         except Exception as exc:
@@ -933,13 +1147,16 @@ def generate_answer(prompt, image_data=None):
             "Gemini could not process this image. Please try again later."
         )
 
-    if errors and all("HTTP error: 429" in error for error in errors):
+    if (
+        eligible_provider_count > 0
+        and rate_limited_or_cooling_count == eligible_provider_count
+    ):
         raise ProviderRateLimitError(
             "All configured AI providers are temporarily rate-limited "
-            "or have reached their usage quotas. Please wait for the "
-            "provider limits to reset, or check the Gemini, OpenAI and "
-            "Groq usage/billing dashboards. No working features or API "
-            "settings have been changed."
+            "or have reached their usage quotas. Uniteaa AI will pause "
+            "calls to those providers briefly and retry after their "
+            "rate-limit cooldowns. Please try again later or check the "
+            "provider usage/billing dashboards."
         )
 
     raise RuntimeError(
