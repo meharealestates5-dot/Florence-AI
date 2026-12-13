@@ -170,7 +170,7 @@ def extract_file(file):
         text_content = data.decode("utf-8-sig", errors="replace").strip()
         if not text_content:
             raise ValueError("This file is empty or contains no readable text.")
-        return text_content[:30000], None, None
+        return text_content[:30000], None
 
     if ext in IMAGE_EXTENSIONS:
         mime = {
@@ -312,8 +312,8 @@ def ask_gemini(message, file_text="", image=None, search_results=None):
 
     if image:
         parts.append({
-            "inline_data": {
-                "mime_type": image["mime_type"],
+            "inlineData": {
+                "mimeType": image["mime_type"],
                 "data": image["data"]
             }
         })
@@ -438,7 +438,9 @@ def health():
         "normal_chat_unlimited": True,
         "file_upload": True,
         "file_export": True,
-        "image_understanding": bool(GEMINI_API_KEY)
+        "image_understanding": bool(GEMINI_API_KEY),
+        "image_generation": bool(GEMINI_API_KEY),
+        "image_generation_model": os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3")
     })
 
 
@@ -524,6 +526,67 @@ def chat():
             "usage": get_live_usage(),
             "live_search_limit_reached": limit_reached
         }), 503
+
+
+@app.route("/generate-image", methods=["POST"])
+def generate_image():
+    """Generate an image with Gemini; the API key stays on the server."""
+    if not GEMINI_API_KEY:
+        return jsonify({"error": "Image generation is not configured. Add GEMINI_API_KEY in Render Environment."}), 503
+
+    data = request.get_json(silent=True) or {}
+    prompt = str(data.get("prompt", "")).strip()
+    if not prompt:
+        return jsonify({"error": "Please describe the image you want to create."}), 400
+    if len(prompt) > 3000:
+        return jsonify({"error": "Please keep the image description under 3,000 characters."}), 400
+
+    image_model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3").strip()
+    image_url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + image_model + ":generateContent"
+    )
+    try:
+        response = requests.post(
+            image_url,
+            params={"key": GEMINI_API_KEY},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]}
+            },
+            timeout=(10, 120)
+        )
+        if not response.ok:
+            logger.warning("Gemini image generation returned HTTP %s: %s", response.status_code, response.text[:1000])
+            if response.status_code in (400, 404):
+                return jsonify({"error": "The configured Gemini image model is unavailable for this API key. Check GEMINI_IMAGE_MODEL and your Gemini API access."}), 502
+            return jsonify({"error": "Gemini image generation is temporarily unavailable. Please try again shortly."}), 502
+
+        payload = response.json()
+        candidates = payload.get("candidates", [])
+        parts = candidates[0].get("content", {}).get("parts", []) if candidates else []
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                mime_type = inline.get("mimeType") or inline.get("mime_type") or "image/png"
+                if mime_type not in {"image/png", "image/jpeg", "image/webp"}:
+                    continue
+                return jsonify({
+                    "image": inline["data"],
+                    "mime_type": mime_type,
+                    "text": " ".join(p.get("text", "") for p in parts if p.get("text"))
+                })
+        text_reply = " ".join(p.get("text", "") for p in parts if p.get("text"))
+        logger.warning("Gemini image generation returned no image: %s", text_reply[:500])
+        return jsonify({"error": text_reply or "Gemini did not return an image. Please try a different description."}), 502
+    except requests.Timeout:
+        return jsonify({"error": "Image generation took too long. Please try again."}), 504
+    except requests.RequestException as exc:
+        logger.warning("Image generation request failed: %s", exc)
+        return jsonify({"error": "Could not connect to the image generation service. Please try again."}), 502
+    except Exception:
+        logger.exception("Unexpected image generation error")
+        return jsonify({"error": "Image generation failed unexpectedly. Please try again."}), 500
 
 
 @app.route("/download", methods=["POST"])
