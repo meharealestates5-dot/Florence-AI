@@ -250,49 +250,68 @@ function loadStyleOnce(href) {
 }
 
 async function renderAssistantContent(body, content) {
+  const original = String(content || "");
   try {
     await Promise.all([
       loadScriptOnce("https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js", () => Boolean(window.marked && window.marked.parse)),
       loadScriptOnce("https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js", () => Boolean(window.DOMPurify && window.DOMPurify.sanitize))
     ]);
+
+    // Some model responses contain escaped Markdown or doubled LaTeX slashes.
+    // Normalize only common formatting markers before Markdown parsing.
+    let markdownSource = original
+      .replace(/\\([*_~#>])/g, "$1")
+      .replace(/\\([-+])(?=\s)/g, "$1")
+      .replace(/\\\\([()[\]])/g, "\\$1");
+
     const mathParts = [];
-    const markdownSource = String(content || "").replace(/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g, expression => {
+    markdownSource = markdownSource.replace(/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g, expression => {
       const token = "UNITEAA_MATH_TOKEN_" + mathParts.length + "_END";
       mathParts.push({token, expression});
       return token;
     });
-    body.innerHTML = window.DOMPurify.sanitize(window.marked.parse(markdownSource, {gfm:true, breaks:true}));
 
-    if (mathParts.length || /\$\$[\s\S]+?\$\$/.test(markdownSource)) {
+    body.innerHTML = window.DOMPurify.sanitize(
+      window.marked.parse(markdownSource, {gfm:true, breaks:true})
+    );
+
+    const hasMath = mathParts.length > 0 || /\$\$[\s\S]+?\$\$/.test(markdownSource) || /(^|[^\\])\$[^\n$]+\$/.test(markdownSource);
+    if (hasMath) {
       await Promise.all([
         loadStyleOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"),
         loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js", () => Boolean(window.katex)),
         loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js", () => Boolean(window.renderMathInElement))
       ]);
+
       if (mathParts.length) {
         const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
         const textNodes = [];
         while (walker.nextNode()) textNodes.push(walker.currentNode);
         for (const node of textNodes) {
           for (const part of mathParts) {
-            if (node.nodeValue.includes(part.token)) node.nodeValue = node.nodeValue.split(part.token).join(part.expression);
+            if (node.nodeValue.includes(part.token)) {
+              node.nodeValue = node.nodeValue.split(part.token).join(part.expression);
+            }
           }
         }
       }
+
       window.renderMathInElement(body, {
         delimiters:[
           {left:"$$",right:"$$",display:true},
           {left:"\\[",right:"\\]",display:true},
-          {left:"\\(",right:"\\)",display:false}
-        ], throwOnError:false, strict:"ignore"
+          {left:"\\(",right:"\\)",display:false},
+          {left:"$",right:"$",display:false}
+        ],
+        throwOnError:false,
+        strict:"ignore"
       });
     }
   } catch (error) {
-    console.warn("Rich answer formatting unavailable; showing plain text.", error);
-    body.textContent = content;
+    console.warn("Rich answer formatting unavailable; showing readable text.", error);
+    body.textContent = original;
   }
 }
-
 async function addMessage(role, content, sources = []) {
   const welcome = document.getElementById("welcome");
   if (welcome) welcome.remove();
@@ -304,9 +323,14 @@ async function addMessage(role, content, sources = []) {
   wrapper.appendChild(label);
   const body = document.createElement("div");
   body.className = "message-content";
-  if (role === "assistant") await renderAssistantContent(body, content);
-  else body.textContent = content;
+  body.textContent = content;
   wrapper.appendChild(body);
+  // Put the answer on screen immediately; formatting enhances it in the background.
+  chatArea.appendChild(wrapper);
+  chatArea.scrollTop = chatArea.scrollHeight;
+  if (role === "assistant") {
+    renderAssistantContent(body, content);
+  }
 
   if (role === "assistant") {
     if (sources && sources.length) {
@@ -340,7 +364,6 @@ async function addMessage(role, content, sources = []) {
     actions.append(read, stop, txt, pdf, docx);
     wrapper.appendChild(actions);
   }
-  chatArea.appendChild(wrapper);
   chatArea.scrollTop = chatArea.scrollHeight;
 }
 
