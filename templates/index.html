@@ -231,7 +231,11 @@ function loadScriptOnce(src, isReady) {
     script.src = src;
     script.async = true;
     script.onload = resolve;
-    script.onerror = () => reject(new Error("Could not load a display library."));
+    script.onerror = () => {
+      delete loadedAssets[src];
+      script.remove();
+      reject(new Error("Could not load a display library: " + src));
+    };
     document.head.appendChild(script);
   });
   return loadedAssets[src];
@@ -243,73 +247,91 @@ function loadStyleOnce(href) {
     link.rel = "stylesheet";
     link.href = href;
     link.onload = resolve;
-    link.onerror = () => reject(new Error("Could not load the math stylesheet."));
+    link.onerror = () => {
+      delete loadedAssets[href];
+      link.remove();
+      reject(new Error("Could not load the math stylesheet."));
+    };
     document.head.appendChild(link);
   });
   return loadedAssets[href];
 }
 
+function normalizeAnswerSource(value) {
+  return String(value || "")
+    // Model output sometimes contains two literal backslashes before Markdown.
+    .replace(/\\\\([*_~#>])/g, "$1")
+    .replace(/\\([*_~#>])/g, "$1")
+    .replace(/\\\\([()[\]])/g, "\\$1")
+    .replace(/\\\\([-+])(?=\s)/g, "$1");
+}
+
 async function renderAssistantContent(body, content) {
   const original = String(content || "");
+  let markdownSource = normalizeAnswerSource(original);
+  const mathParts = [];
+
+  // Protect display and inline LaTeX from Markdown parsing, then restore it as text.
+  markdownSource = markdownSource.replace(/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g, match => {
+    const token = "UNITEAA_MATH_TOKEN_" + mathParts.length + "_END";
+    mathParts.push({token, expression:match});
+    return token;
+  });
+
   try {
     await Promise.all([
       loadScriptOnce("https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js", () => Boolean(window.marked && window.marked.parse)),
       loadScriptOnce("https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js", () => Boolean(window.DOMPurify && window.DOMPurify.sanitize))
     ]);
+    const rendered = window.marked.parse(markdownSource, {gfm:true, breaks:true});
+    body.innerHTML = window.DOMPurify.sanitize(rendered);
+  } catch (error) {
+    console.warn("Markdown renderer could not load; using safe plain-text fallback.", error);
+    body.textContent = normalizeAnswerSource(original);
+    return;
+  }
 
-    // Some model responses contain escaped Markdown or doubled LaTeX slashes.
-    // Normalize only common formatting markers before Markdown parsing.
-    let markdownSource = original
-      .replace(/\\([*_~#>])/g, "$1")
-      .replace(/\\([-+])(?=\s)/g, "$1")
-      .replace(/\\\\([()[\]])/g, "\\$1");
+  if (!mathParts.length && !/\$\$[\s\S]+?\$\$/.test(markdownSource) && !/(^|[^\\])\$[^\n$]+\$/.test(markdownSource)) return;
 
-    const mathParts = [];
-    markdownSource = markdownSource.replace(/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g, expression => {
-      const token = "UNITEAA_MATH_TOKEN_" + mathParts.length + "_END";
-      mathParts.push({token, expression});
-      return token;
-    });
+  try {
+    await Promise.all([
+      loadStyleOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"),
+      loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js", () => Boolean(window.katex)),
+      loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js", () => Boolean(window.renderMathInElement))
+    ]);
 
-    body.innerHTML = window.DOMPurify.sanitize(
-      window.marked.parse(markdownSource, {gfm:true, breaks:true})
-    );
-
-    const hasMath = mathParts.length > 0 || /\$\$[\s\S]+?\$\$/.test(markdownSource) || /(^|[^\\])\$[^\n$]+\$/.test(markdownSource);
-    if (hasMath) {
-      await Promise.all([
-        loadStyleOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"),
-        loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js", () => Boolean(window.katex)),
-        loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js", () => Boolean(window.renderMathInElement))
-      ]);
-
-      if (mathParts.length) {
-        const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-        const textNodes = [];
-        while (walker.nextNode()) textNodes.push(walker.currentNode);
-        for (const node of textNodes) {
-          for (const part of mathParts) {
-            if (node.nodeValue.includes(part.token)) {
-              node.nodeValue = node.nodeValue.split(part.token).join(part.expression);
-            }
+    if (mathParts.length) {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      const textNodes = [];
+      while (walker.nextNode()) textNodes.push(walker.currentNode);
+      for (const node of textNodes) {
+        for (const part of mathParts) {
+          if (node.nodeValue.includes(part.token)) {
+            node.nodeValue = node.nodeValue.split(part.token).join(part.expression);
           }
         }
       }
-
-      window.renderMathInElement(body, {
-        delimiters:[
-          {left:"$$",right:"$$",display:true},
-          {left:"\\[",right:"\\]",display:true},
-          {left:"\\(",right:"\\)",display:false},
-          {left:"$",right:"$",display:false}
-        ],
-        throwOnError:false,
-        strict:"ignore"
-      });
     }
+
+    window.renderMathInElement(body, {
+      delimiters:[
+        {left:"$$",right:"$$",display:true},
+        {left:"\\[",right:"\\]",display:true},
+        {left:"\\(",right:"\\)",display:false},
+        {left:"$",right:"$",display:false}
+      ],
+      ignoredTags:["script","noscript","style","textarea","pre","code"],
+      throwOnError:false,
+      strict:"ignore"
+    });
   } catch (error) {
-    console.warn("Rich answer formatting unavailable; showing readable text.", error);
-    body.textContent = original;
+    // Keep already-rendered Markdown even if the optional math CDN is unavailable.
+    console.warn("Math renderer could not load; Markdown remains available.", error);
+    for (const part of mathParts) {
+      body.innerHTML = body.innerHTML.split(part.token).join(
+        window.DOMPurify.sanitize(part.expression)
+      );
+    }
   }
 }
 async function addMessage(role, content, sources = []) {
@@ -329,7 +351,8 @@ async function addMessage(role, content, sources = []) {
   chatArea.appendChild(wrapper);
   chatArea.scrollTop = chatArea.scrollHeight;
   if (role === "assistant") {
-    renderAssistantContent(body, content);
+    // Render asynchronously so the answer appears immediately while formatting loads.
+    void renderAssistantContent(body, content);
   }
 
   if (role === "assistant") {
@@ -376,17 +399,17 @@ async function sendMessage() {
     notice.textContent = "You have used today's five Live Searches. Turn Live Search OFF to continue normal chat.";
     return;
   }
-  const submittedText = message || "Please examine the uploaded file.";
+  const submittedText = message || "Please examine and summarize the uploaded file. Explain its important points.";
   await addMessage("user", submittedText);
   input.value = ""; input.style.height = "42px";
   sendButton.disabled = true; sendButton.textContent = "Thinking..."; notice.textContent = "Please wait — Uniteaa AI is preparing your answer.";
   const formData = new FormData();
-  formData.append("message", message);
+  formData.append("message", submittedText);
   formData.append("live_search", wantsLiveSearch ? "true" : "false");
   if (selectedFile) formData.append("file", selectedFile);
   try {
     const response = await fetch("/chat", {method:"POST", body:formData});
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (data.usage) updateUsageDisplay(data.usage);
     else await refreshUsage();
     if (data.live_search_limit_reached) {
@@ -419,8 +442,17 @@ function newChat() {
 }
 
 fileInput.addEventListener("change", () => {
-  selectedFile = fileInput.files[0] || null;
+  const file = fileInput.files[0] || null;
+  if (file && file.size > 10 * 1024 * 1024) {
+    selectedFile = null;
+    fileInput.value = "";
+    fileName.textContent = "";
+    notice.textContent = "This file is larger than 10 MB. Please choose a smaller file.";
+    return;
+  }
+  selectedFile = file;
   fileName.textContent = selectedFile ? selectedFile.name : "";
+  notice.textContent = selectedFile ? "File ready. Press Send to analyse it." : "";
 });
 input.addEventListener("input", () => {
   input.style.height = "42px";
