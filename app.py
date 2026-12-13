@@ -32,6 +32,7 @@ app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-this-secret-in-render")
 
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["MAX_FORM_MEMORY_SIZE"] = 12 * 1024 * 1024
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = True
@@ -136,19 +137,40 @@ def extract_file(file):
         return "", None
 
     if ext == "pdf":
-        reader = PdfReader(io.BytesIO(data))
-        text_content = "\n".join(
-            page.extract_text() or "" for page in reader.pages
-        )
-        return text_content[:25000], None
+        try:
+            reader = PdfReader(io.BytesIO(data), strict=False)
+            if reader.is_encrypted:
+                try:
+                    reader.decrypt("")
+                except Exception:
+                    raise ValueError("This PDF is password-protected. Please upload an unlocked PDF.")
+            text_content = "\n\n".join(
+                page.extract_text() or "" for page in reader.pages
+            ).strip()
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError("This PDF could not be read. Please try saving it again as a standard PDF.") from exc
+        if not text_content:
+            raise ValueError("No selectable text was found in this PDF. It may be a scanned image; upload a clear JPG/PNG page or a text-based PDF.")
+        return text_content[:30000], None
 
     if ext == "docx":
         doc = Document(io.BytesIO(data))
-        text_content = "\n".join(p.text for p in doc.paragraphs)
-        return text_content[:25000], None
+        chunks = [p.text for p in doc.paragraphs if p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                chunks.append(" | ".join(cell.text.strip() for cell in row.cells))
+        text_content = "\n".join(chunks).strip()
+        if not text_content:
+            raise ValueError("No readable text was found in this Word document.")
+        return text_content[:30000], None
 
     if ext in {"txt", "md", "json", "csv"}:
-        return data.decode("utf-8", errors="replace")[:25000], None
+        text_content = data.decode("utf-8-sig", errors="replace").strip()
+        if not text_content:
+            raise ValueError("This file is empty or contains no readable text.")
+        return text_content[:30000], None, None
 
     if ext in IMAGE_EXTENSIONS:
         mime = {
@@ -194,7 +216,7 @@ def tavily_search(query):
                 "max_results": 5,
                 "include_answer": True
             },
-            timeout=(4, 8)
+            timeout=15
         )
         response.raise_for_status()
         payload = response.json()
@@ -299,14 +321,8 @@ def ask_gemini(message, file_text="", image=None, search_results=None):
     response = requests.post(
         GEMINI_URL,
         params={"key": GEMINI_API_KEY},
-        json={
-            "contents": [{"parts": parts}],
-            "generationConfig": {
-                "temperature": 0.4,
-                "maxOutputTokens": 3072
-            }
-        },
-        timeout=(4, 20)
+        json={"contents": [{"parts": parts}]},
+        timeout=(4, 22)
     )
     response.raise_for_status()
     payload = response.json()
@@ -351,8 +367,7 @@ def ask_groq(message, file_text="", image=None, search_results=None):
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_content}
             ],
-            "temperature": 0.4,
-            "max_tokens": 3072
+            "temperature": 0.5
         },
         timeout=(4, 18)
     )
@@ -364,38 +379,39 @@ def ask_groq(message, file_text="", image=None, search_results=None):
 def generate_answer(message, file_text="", image=None, search_results=None):
     errors = []
 
-    if GEMINI_API_KEY:
-        provider_started = time.monotonic()
-        try:
-            answer = ask_gemini(
-                message, file_text, image, search_results
-            )
-            logger.info("Gemini answer completed in %.2f seconds", time.monotonic() - provider_started)
-            return answer, "Gemini"
-        except Exception as exc:
-            logger.warning(
-                "Gemini failed after %.2f seconds: %s",
-                time.monotonic() - provider_started, exc
-            )
-            errors.append("Gemini: " + str(exc))
+    # Image understanding requires Gemini. For text and document questions,
+    # try Groq first to avoid waiting for a slow primary-provider timeout.
+    providers = ["Gemini", "Groq"] if image else ["Groq", "Gemini"]
+    configured = {
+        "Gemini": (GEMINI_API_KEY, ask_gemini),
+        "Groq": (GROQ_API_KEY, ask_groq),
+    }
 
-    if GROQ_API_KEY:
-        provider_started = time.monotonic()
+    for provider_name in providers:
+        api_key, provider_call = configured[provider_name]
+        if not api_key:
+            continue
+        if image and provider_name == "Groq":
+            continue
+        started = time.monotonic()
         try:
-            answer = ask_groq(
-                message, file_text, image, search_results
-            )
-            logger.info("Groq answer completed in %.2f seconds", time.monotonic() - provider_started)
-            return answer, "Groq"
+            answer = provider_call(message, file_text, image, search_results)
+            logger.info("%s answer completed in %.2f seconds", provider_name, time.monotonic() - started)
+            return answer, provider_name
         except Exception as exc:
-            logger.warning(
-                "Groq failed after %.2f seconds: %s",
-                time.monotonic() - provider_started, exc
-            )
-            errors.append("Groq: " + str(exc))
+            logger.warning("%s failed after %.2f seconds: %s", provider_name, time.monotonic() - started, exc)
+            errors.append(provider_name + ": " + str(exc))
 
-    detail = " | ".join(errors) or "No AI provider API key is configured."
-    raise RuntimeError(detail)
+    if image and not GEMINI_API_KEY:
+        raise RuntimeError("Image analysis is not configured: add GEMINI_API_KEY in Render Environment.")
+    if not GEMINI_API_KEY and not GROQ_API_KEY:
+        raise RuntimeError("No AI provider is configured. Add GEMINI_API_KEY or GROQ_API_KEY in Render Environment.")
+    raise RuntimeError("All configured AI providers failed. " + " | ".join(errors))
+
+
+@app.errorhandler(413)
+def file_too_large(_error):
+    return jsonify({"error": "This upload is larger than the 10 MB limit. Please choose a smaller file."}), 413
 
 
 @app.route("/")
@@ -422,8 +438,7 @@ def health():
         "normal_chat_unlimited": True,
         "file_upload": True,
         "file_export": True,
-        "image_understanding": bool(GEMINI_API_KEY),
-        "provider_timeout_seconds": {"gemini_read": 20, "groq_read": 18}
+        "image_understanding": bool(GEMINI_API_KEY)
     })
 
 
@@ -442,10 +457,15 @@ def chat():
 
     uploaded = request.files.get("file")
     if uploaded and uploaded.filename:
+        if not allowed_file(uploaded.filename):
+            return jsonify({"error": "This file type is not supported. Please upload PDF, DOCX, TXT, CSV, MD, JSON, PNG, JPG or WEBP."}), 400
         try:
             file_text, image = extract_file(uploaded)
         except Exception as exc:
-            return jsonify({"error": f"File error: {exc}"}), 400
+            logger.warning("File extraction failed for %s: %s", secure_filename(uploaded.filename), exc)
+            return jsonify({"error": str(exc) if isinstance(exc, ValueError) else "The uploaded file could not be read. Please try another copy."}), 400
+        if not message:
+            message = "Please examine and summarize the uploaded file. Explain its important points."
 
     # Search only when requested by the user.
     search_requested = live_search_requested
@@ -491,12 +511,16 @@ def chat():
 
     except Exception as exc:
         logger.exception("Chat generation failed")
+        detail = str(exc)[:500]
+        if "No AI provider is configured" in detail:
+            user_error = "AI service is not configured yet. In Render, add GEMINI_API_KEY or GROQ_API_KEY under Environment, then redeploy."
+        elif "Image analysis is not configured" in detail:
+            user_error = "Image analysis needs GEMINI_API_KEY. Add it in Render Environment, then redeploy. Text and document uploads can use GROQ_API_KEY."
+        else:
+            user_error = "Uniteaa AI could not complete this request. Please try again shortly. If this keeps happening, check the Render logs."
         return jsonify({
-            "error": (
-                "Uniteaa AI could not get an answer from its configured "
-                "AI providers right now. Please try again later."
-            ),
-            "detail": str(exc)[:500],
+            "error": user_error,
+            "detail": detail,
             "usage": get_live_usage(),
             "live_search_limit_reached": limit_reached
         }), 503
