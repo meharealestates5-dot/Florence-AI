@@ -1,4 +1,3 @@
-
 import os
 import io
 import csv
@@ -7,6 +6,7 @@ import json
 import time
 import base64
 import logging
+from urllib.parse import quote
 import requests
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -43,6 +43,11 @@ logger = logging.getLogger("uniteaa")
 ASSISTANT_NAME = "Uniteaa AI"
 CREATOR_NAME = "M.Mehanethra"
 NATIVE_PLACE = "Thanjavur, Tamil Nadu"
+
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_MODEL", "@cf/openai/gpt-oss-120b").strip()
+CLOUDFLARE_VISION_MODEL = os.getenv("CLOUDFLARE_VISION_MODEL", "@cf/meta/llama-3.2-11b-vision-instruct").strip()
 
 OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
@@ -110,7 +115,8 @@ def get_live_usage():
         "live_search_used": used,
         "live_search_remaining": max(0, DAILY_LIVE_SEARCH_LIMIT - used),
         "live_search_daily_limit": DAILY_LIVE_SEARCH_LIMIT,
-        "normal_chat_unlimited": True
+        "normal_chat_unlimited": False,
+        "normal_chat_uses_live_search_quota": False
     }
 
 
@@ -280,6 +286,70 @@ def format_search_results(results):
     return "\n\n".join(lines)
 
 
+def _cloudflare_endpoint(model):
+    if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+        raise RuntimeError("Cloudflare Workers AI is not configured.")
+    model_path = quote(model, safe="@/.-_")
+    return (
+        f"https://api.cloudflare.com/client/v4/accounts/"
+        f"{CLOUDFLARE_ACCOUNT_ID}/ai/run/{model_path}"
+    )
+
+
+def _extract_cloudflare_answer(payload):
+    result = payload.get("result", payload) if isinstance(payload, dict) else {}
+    if isinstance(result, dict):
+        answer = result.get("response") or result.get("description") or result.get("output_text")
+        if not answer and isinstance(result.get("message"), dict):
+            answer = result["message"].get("content")
+        if not answer and isinstance(result.get("choices"), list) and result["choices"]:
+            answer = result["choices"][0].get("message", {}).get("content")
+        return answer if isinstance(answer, str) else ""
+    return ""
+
+
+def ask_cloudflare(message, file_text="", image=None, search_results=None):
+    """Primary provider: Cloudflare Workers AI REST API."""
+    if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+        raise RuntimeError("Cloudflare Workers AI is not configured.")
+
+    user_content = message or "Please examine and explain the uploaded file."
+    if file_text:
+        user_content += "\n\nUploaded file content:\n" + file_text
+    if search_results is not None:
+        user_content += "\n\nLive search results:\n" + format_search_results(search_results)
+
+    model = CLOUDFLARE_VISION_MODEL if image else CLOUDFLARE_MODEL
+    user_message = {"role": "user", "content": user_content}
+    body = {
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            user_message
+        ],
+        "max_tokens": OLLAMA_MAX_OUTPUT_TOKENS,
+        "temperature": 0.35
+    }
+    if image:
+        # Cloudflare's Llama Vision REST schema accepts the image as base64.
+        body["image"] = image["data"]
+
+    response = requests.post(
+        _cloudflare_endpoint(model),
+        headers={
+            "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
+            "Content-Type": "application/json"
+        },
+        json=body,
+        timeout=(20, 150)
+    )
+    response.raise_for_status()
+    payload = response.json()
+    answer = _extract_cloudflare_answer(payload)
+    if not answer.strip():
+        raise RuntimeError("Cloudflare Workers AI returned an empty answer.")
+    return answer
+
+
 def ask_ollama(message, file_text="", image=None, search_results=None):
     """Use Ollama's hosted cloud API as the primary provider."""
     if not OLLAMA_API_KEY:
@@ -348,7 +418,7 @@ def ask_gemini(message, file_text="", image=None, search_results=None):
 
     response = requests.post(
         GEMINI_URL,
-        params={"key": GEMINI_API_KEY},
+        headers={"x-goog-api-key": GEMINI_API_KEY},
         json={"contents": [{"parts": parts}]},
         timeout=45
     )
@@ -404,13 +474,35 @@ def ask_groq(message, file_text="", image=None, search_results=None):
     return payload["choices"][0]["message"]["content"]
 
 
+def _provider_error_label(provider_name, exc):
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status:
+        return f"{provider_name}: HTTP {status}"
+    if isinstance(exc, requests.Timeout):
+        return f"{provider_name}: request timed out"
+    if isinstance(exc, requests.ConnectionError):
+        return f"{provider_name}: connection failed"
+    message = str(exc).lower()
+    if "not configured" in message or "disabled" in message:
+        return f"{provider_name}: not available for this request"
+    return f"{provider_name}: request failed"
+
+
 def generate_answer(message, file_text="", image=None, search_results=None):
     errors = []
-    providers = [
-        ("Ollama", bool(OLLAMA_API_KEY), ask_ollama),
-        ("Gemini", bool(GEMINI_API_KEY), ask_gemini),
-        ("Groq", bool(GROQ_API_KEY), ask_groq),
-    ]
+    if image:
+        providers = [
+            ("Cloudflare Workers AI Vision", bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN), ask_cloudflare),
+            ("Ollama Vision", bool(OLLAMA_API_KEY and OLLAMA_SUPPORTS_IMAGES), ask_ollama),
+            ("Gemini Vision", bool(GEMINI_API_KEY), ask_gemini),
+        ]
+    else:
+        providers = [
+            ("Cloudflare Workers AI", bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN), ask_cloudflare),
+            ("Ollama", bool(OLLAMA_API_KEY), ask_ollama),
+            ("Gemini", bool(GEMINI_API_KEY), ask_gemini),
+            ("Groq", bool(GROQ_API_KEY), ask_groq),
+        ]
 
     for provider_name, configured, provider_function in providers:
         if not configured:
@@ -418,19 +510,16 @@ def generate_answer(message, file_text="", image=None, search_results=None):
         provider_started = time.monotonic()
         try:
             answer = provider_function(message, file_text, image, search_results)
-            logger.info(
-                "%s answer completed in %.2f seconds",
-                provider_name, time.monotonic() - provider_started
-            )
+            if not isinstance(answer, str) or not answer.strip():
+                raise RuntimeError("Empty provider response")
+            logger.info("%s answer completed in %.2f seconds", provider_name, time.monotonic() - provider_started)
             return answer, provider_name
         except Exception as exc:
-            logger.warning(
-                "%s failed after %.2f seconds: %s",
-                provider_name, time.monotonic() - provider_started, exc
-            )
-            errors.append(provider_name + ": " + str(exc))
+            label = _provider_error_label(provider_name, exc)
+            logger.warning("%s failed after %.2f seconds (%s)", provider_name, time.monotonic() - provider_started, label)
+            errors.append(label)
 
-    detail = " | ".join(errors) or "No AI provider API key is configured."
+    detail = " | ".join(errors) or "No AI provider is configured."
     raise RuntimeError(detail)
 
 
@@ -446,24 +535,30 @@ def usage():
 
 @app.route("/health")
 def health():
+    cloudflare_ready = bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)
     return jsonify({
         "status": "ok",
         "assistant": ASSISTANT_NAME,
-        "primary_provider": "Ollama",
-        "primary_model": OLLAMA_MODEL,
-        "backup_models": [model for configured, model in ((bool(GEMINI_API_KEY), GEMINI_MODEL), (bool(GROQ_API_KEY), GROQ_MODEL)) if configured],
-        "backup_model": GEMINI_MODEL if GEMINI_API_KEY else (GROQ_MODEL if GROQ_API_KEY else None),
+        "primary_provider": "Cloudflare Workers AI" if cloudflare_ready else "Ollama / Gemini / Groq fallback",
+        "primary_model": CLOUDFLARE_MODEL if cloudflare_ready else OLLAMA_MODEL,
+        "cloudflare_configured": cloudflare_ready,
+        "cloudflare_model": CLOUDFLARE_MODEL,
+        "cloudflare_vision_model": CLOUDFLARE_VISION_MODEL,
+        "cloudflare_vision_license_acceptance_required": True,
         "ollama_configured": bool(OLLAMA_API_KEY),
+        "ollama_model": OLLAMA_MODEL,
         "ollama_supports_images": OLLAMA_SUPPORTS_IMAGES,
-        "ollama_max_output_tokens": OLLAMA_MAX_OUTPUT_TOKENS,
         "gemini_configured": bool(GEMINI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
         "tavily_configured": bool(TAVILY_API_KEY),
+        "backup_models": [model for configured, model in ((bool(OLLAMA_API_KEY), OLLAMA_MODEL), (bool(GEMINI_API_KEY), GEMINI_MODEL), (bool(GROQ_API_KEY), GROQ_MODEL)) if configured],
+        "backup_model": OLLAMA_MODEL if OLLAMA_API_KEY else (GEMINI_MODEL if GEMINI_API_KEY else (GROQ_MODEL if GROQ_API_KEY else None)),
         "live_search_daily_limit": DAILY_LIVE_SEARCH_LIMIT,
-        "normal_chat_unlimited": True,
+        "normal_chat_unlimited": False,
+        "normal_chat_uses_live_search_quota": False,
         "file_upload": True,
         "file_export": True,
-        "image_understanding": bool(OLLAMA_API_KEY and OLLAMA_SUPPORTS_IMAGES) or bool(GEMINI_API_KEY)
+        "image_understanding": cloudflare_ready or bool(OLLAMA_API_KEY and OLLAMA_SUPPORTS_IMAGES) or bool(GEMINI_API_KEY)
     })
 
 
@@ -532,10 +627,7 @@ def chat():
     except Exception as exc:
         logger.exception("Chat generation failed")
         return jsonify({
-            "error": (
-                "Uniteaa AI could not get an answer from its configured "
-                "AI providers right now. Please try again later."
-            ),
+            "error": "Sorry, I couldn't prepare an answer just now. Please try again in a moment.",
             "detail": str(exc)[:500],
             "usage": get_live_usage(),
             "live_search_limit_reached": limit_reached
