@@ -42,8 +42,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("uniteaa")
 
 ASSISTANT_NAME = "Uniteaa AI"
-CREATOR_NAME = "M. Mehanethra"
-NATIVE_PLACE = "Thanjavur, Tamil Nadu"
+CREATOR_NAME = "M.Mehanethra"
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
@@ -72,7 +71,7 @@ IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
 SYSTEM_PROMPT = f"""
 You are {ASSISTANT_NAME}, a helpful AI assistant.
-Your creator is {CREATOR_NAME}. Your creator's native place is {NATIVE_PLACE}.
+Your creator is {CREATOR_NAME}.
 
 Answer accurately, clearly, and naturally.
 Use concise, well-organized answers by default while still covering the user's question fully.
@@ -433,6 +432,16 @@ def ask_openai(message, file_text="", image=None, search_results=None):
     return answer
 
 
+def safe_provider_error(exc):
+    """Return a useful provider error without leaking API keys from request URLs."""
+    message = str(exc)
+    for secret in (OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, TAVILY_API_KEY):
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
+    message = re.sub(r"([?&](?:key|api_key|token)=)[^&\s]+", r"\1[REDACTED]", message, flags=re.I)
+    return message[:500]
+
+
 def generate_answer(message, file_text="", image=None, search_results=None):
     errors = []
 
@@ -455,8 +464,8 @@ def generate_answer(message, file_text="", image=None, search_results=None):
             logger.info("%s answer completed in %.2f seconds", provider_name, time.monotonic() - started)
             return answer, provider_name
         except Exception as exc:
-            logger.warning("%s failed after %.2f seconds: %s", provider_name, time.monotonic() - started, exc)
-            errors.append(provider_name + ": " + str(exc))
+            logger.warning("%s failed after %.2f seconds: %s", provider_name, time.monotonic() - started, safe_provider_error(exc))
+            errors.append(provider_name + ": " + safe_provider_error(exc))
 
     if not (OPENAI_API_KEY or GEMINI_API_KEY or GROQ_API_KEY):
         raise RuntimeError("No AI provider is configured. Add OPENAI_API_KEY in Render Environment.")
@@ -576,8 +585,8 @@ def chat():
         })
 
     except Exception as exc:
-        logger.exception("Chat generation failed")
-        detail = str(exc)[:500]
+        logger.error("Chat generation failed: %s", safe_provider_error(exc))
+        detail = safe_provider_error(exc)
         if "No AI provider is configured" in detail:
             user_error = "AI service is not configured yet. In Render, add OPENAI_API_KEY under Environment, then redeploy."
         elif "Image analysis is not configured" in detail:
