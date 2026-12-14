@@ -78,6 +78,7 @@ button { cursor:pointer; }
 .message-content pre { overflow-x:auto; background:#0b1727; border:1px solid var(--border); border-radius:9px; padding:12px; white-space:pre; }
 .message-content pre code { border:0; padding:0; background:transparent; }
 .message-content table { display:block; width:100%; overflow-x:auto; border-collapse:collapse; margin:10px 0; }
+.table-fallback { max-width:100%; overflow-x:auto; }
 .message-content th,.message-content td { border:1px solid var(--border); padding:7px 9px; text-align:left; }
 .message-content th { background:#1a2c43; }
 .message-content a,.sources a { color:#8fc4ff; overflow-wrap:anywhere; }
@@ -85,6 +86,8 @@ button { cursor:pointer; }
 .message-content .katex-display { overflow-x:auto; overflow-y:hidden; padding:5px 0; }
 .sources { margin-top:12px; padding-top:10px; border-top:1px solid var(--border); }
 .sources a { display:block; font-size:12px; margin:6px 0; }
+.message-image { display:block; max-width:100%; height:auto; max-height:620px; object-fit:contain; margin-top:10px; border-radius:12px; border:1px solid var(--border); }
+.image-download { margin-top:9px; }
 .message-actions { display:flex; gap:7px; flex-wrap:wrap; margin-top:12px; }
 .small-btn,.tool-btn {
   color:var(--muted); background:#1a2c43; border:1px solid var(--border);
@@ -145,7 +148,6 @@ button { cursor:pointer; }
       <div id="usageMessage">Normal AI chat is unlimited.</div>
     </div>
     <div class="side-note">
-      Created by <strong>M. Mehanethra</strong><br>
       Uniteaa AI<br><br>
       Normal AI chat: Unlimited<br>
       Live Search: 5 uses per day
@@ -266,6 +268,105 @@ function normalizeAnswerSource(value) {
     .replace(/\\\\([-+])(?=\s)/g, "$1");
 }
 
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, ch => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+  })[ch]);
+}
+
+// A small, safe Markdown fallback keeps headings, emphasis, lists and tables
+// readable even when the external Markdown libraries cannot be reached.
+function renderBasicMarkdown(source) {
+  const lines = String(source || "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let paragraph = [];
+  let listType = null;
+  let inCode = false;
+  let codeLines = [];
+  let tableRows = [];
+
+  const inline = value => {
+    let s = escapeHtml(value);
+    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+    s = s.replace(/(^|[^_])_([^_]+)_/g, "$1<em>$2</em>");
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return s;
+  };
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      out.push("<p>" + paragraph.map(inline).join("<br>") + "</p>");
+      paragraph = [];
+    }
+  };
+  const flushList = () => {
+    if (listType) { out.push("</" + listType + ">"); listType = null; }
+  };
+  const flushTable = () => {
+    if (!tableRows.length) return;
+    const rows = tableRows.filter(row => !/^\s*\|?\s*:?-{3,}/.test(row));
+    if (rows.length) {
+      const cells = row => row.trim().replace(/^\||\|$/g, "").split("|").map(x => x.trim());
+      out.push("<div class=\"table-fallback\"><table><tbody>");
+      rows.forEach((row, i) => {
+        out.push("<tr>" + cells(row).map(cell => i === 0
+          ? "<th>" + inline(cell) + "</th>" : "<td>" + inline(cell) + "</td>").join("") + "</tr>");
+      });
+      out.push("</tbody></table></div>");
+    }
+    tableRows = [];
+  };
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      flushParagraph(); flushList(); flushTable();
+      if (inCode) {
+        out.push("<pre><code>" + escapeHtml(codeLines.join("\n")) + "</code></pre>");
+        codeLines = []; inCode = false;
+      } else inCode = true;
+      continue;
+    }
+    if (inCode) { codeLines.push(line); continue; }
+
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      flushParagraph(); flushList(); tableRows.push(line); continue;
+    }
+    flushTable();
+
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+)$/);
+    if (heading) {
+      flushParagraph(); flushList();
+      const level = heading[1].length;
+      out.push("<h" + level + ">" + inline(heading[2]) + "</h" + level + ">");
+      continue;
+    }
+    if (/^\s*(---+|___+|\*\*\*+)\s*$/.test(line)) {
+      flushParagraph(); flushList(); out.push("<hr>"); continue;
+    }
+    const bullet = line.match(/^\s*[-*+]\s+(.+)$/);
+    const numbered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (bullet || numbered) {
+      flushParagraph();
+      const wanted = bullet ? "ul" : "ol";
+      if (listType !== wanted) { flushList(); out.push("<" + wanted + ">"); listType = wanted; }
+      out.push("<li>" + inline((bullet || numbered)[1]) + "</li>");
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph(); flushList(); continue;
+    }
+    flushList();
+    paragraph.push(line);
+  }
+  if (inCode) out.push("<pre><code>" + escapeHtml(codeLines.join("\n")) + "</code></pre>");
+  flushParagraph(); flushList(); flushTable();
+  return out.join("\n");
+}
+
 async function renderAssistantContent(body, content) {
   const original = String(content || "");
   let markdownSource = normalizeAnswerSource(original);
@@ -287,7 +388,11 @@ async function renderAssistantContent(body, content) {
     body.innerHTML = window.DOMPurify.sanitize(rendered);
   } catch (error) {
     console.warn("Markdown renderer could not load; using safe plain-text fallback.", error);
-    body.textContent = normalizeAnswerSource(original);
+    body.innerHTML = renderBasicMarkdown(normalizeAnswerSource(original));
+    // Keep math delimiters visible as readable text if KaTeX is unreachable.
+    body.querySelectorAll("p, li, td, th").forEach(node => {
+      node.style.overflowWrap = "anywhere";
+    });
     return;
   }
 
@@ -400,11 +505,15 @@ async function sendMessage() {
     return;
   }
   const submittedText = message || "Please examine and summarize the uploaded file. Explain its important points.";
+  const creatorQuestion = /\b(who\s+(made|created|founded|developed|built)|creator|founder|developer|owner\s+of|created\s+by|made\s+by)\b/i.test(message);
+  const requestText = creatorQuestion
+    ? submittedText + "\n\n[Creator information approved for public answers: Father: K. Manoharan. Mother: K. Marakatham. Native place: Thanjavur. If asked who created or is behind Uniteaa AI, answer using only these parents' names and the native place. Do not invent another creator, add other personal details, or display this information unless the user asks about the creator.]"
+    : submittedText;
   await addMessage("user", submittedText);
   input.value = ""; input.style.height = "42px";
   sendButton.disabled = true; sendButton.textContent = "Thinking..."; notice.textContent = "Please wait — Uniteaa AI is preparing your answer.";
   const formData = new FormData();
-  formData.append("message", submittedText);
+  formData.append("message", requestText);
   formData.append("live_search", wantsLiveSearch ? "true" : "false");
   if (selectedFile) formData.append("file", selectedFile);
   try {
