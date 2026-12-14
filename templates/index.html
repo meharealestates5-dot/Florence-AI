@@ -144,11 +144,11 @@ button { cursor:pointer; }
     <div class="usage-card">
       <strong>Daily Live Search</strong>
       <div><span id="remaining" class="usage-number">5</span> / <span id="dailyLimit">5</span> remaining</div>
-      <div id="usageMessage">Normal AI chat is unlimited.</div>
+      <div id="usageMessage">Normal chat does not use the Live Search allowance.</div>
     </div>
     <div class="side-note">
       Uniteaa AI<br><br>
-      Normal AI chat: Unlimited<br>
+      Normal chat: Separate from Live Search<br>
       Live Search: 5 uses per day
     </div>
   </aside>
@@ -180,7 +180,7 @@ button { cursor:pointer; }
           <textarea id="messageInput" rows="1" placeholder="Message Uniteaa AI..." aria-label="Message Uniteaa AI"></textarea>
           <button class="send-btn" id="sendButton" type="button" onclick="sendMessage()">Send</button>
         </div>
-        <div class="hint">Normal chat is unlimited. Live Search is limited to five uses per day.</div>
+        <div class="hint">Normal chat does not use the Live Search allowance. Live Search is limited to five uses per day.</div>
         <div class="notice" id="notice" role="status" aria-live="polite"></div>
       </div>
     </section>
@@ -217,7 +217,7 @@ function updateUsageDisplay(usage) {
   document.getElementById("remaining").textContent = remaining;
   document.getElementById("dailyLimit").textContent = Number(usage.live_search_daily_limit ?? 5);
   document.getElementById("usageMessage").textContent = remaining > 0
-    ? "Normal AI chat is unlimited."
+    ? "Normal chat does not use the Live Search allowance."
     : "Today's Live Search limit is used. Normal chat continues.";
   liveSearch.disabled = remaining <= 0;
   if (remaining <= 0) liveSearch.checked = false;
@@ -620,7 +620,7 @@ async function sendMessage() {
     else await refreshUsage();
     if (data.live_search_limit_reached) {
       liveSearch.checked = false; liveSearch.disabled = true;
-      notice.textContent = "You have used today's five Live Searches. Normal chat is still available.";
+      notice.textContent = "You have used today's five Live Searches. Normal chat does not use the Live Search allowance.";
     } else { notice.textContent = ""; }
     if (!response.ok) {
       await addMessage("assistant", data.error || "Sorry, something went wrong.");
