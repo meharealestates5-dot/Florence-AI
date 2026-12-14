@@ -1,3 +1,4 @@
+
 import os
 import io
 import csv
@@ -29,11 +30,9 @@ except Exception:
     DDGS = None
 
 app = Flask(__name__)
-app.secret_key = os.getenv("FLASK_SECRET_KEY") or "uniteaa-development-secret-change-in-render"
-app.config["SESSION_COOKIE_NAME"] = "uniteaa_session"
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-this-secret-in-render")
 
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
-app.config["MAX_FORM_MEMORY_SIZE"] = 12 * 1024 * 1024
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = True
@@ -43,14 +42,19 @@ logger = logging.getLogger("uniteaa")
 
 ASSISTANT_NAME = "Uniteaa AI"
 CREATOR_NAME = "M.Mehanethra"
+NATIVE_PLACE = "Thanjavur, Tamil Nadu"
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 
-OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.5")
-OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:31b")
+try:
+    OLLAMA_MAX_OUTPUT_TOKENS = max(256, min(int(os.getenv("OLLAMA_MAX_OUTPUT_TOKENS", "4096")), 16384))
+except (TypeError, ValueError):
+    OLLAMA_MAX_OUTPUT_TOKENS = 4096
+OLLAMA_SUPPORTS_IMAGES = os.getenv("OLLAMA_SUPPORTS_IMAGES", "true").strip().lower() in {"1", "true", "yes", "on"}
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
@@ -71,7 +75,7 @@ IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
 SYSTEM_PROMPT = f"""
 You are {ASSISTANT_NAME}, a helpful AI assistant.
-Your creator is {CREATOR_NAME}.
+Your creator is {CREATOR_NAME}. Your creator's native place is {NATIVE_PLACE}.
 
 Answer accurately, clearly, and naturally.
 Use concise, well-organized answers by default while still covering the user's question fully.
@@ -140,40 +144,19 @@ def extract_file(file):
         return "", None
 
     if ext == "pdf":
-        try:
-            reader = PdfReader(io.BytesIO(data), strict=False)
-            if reader.is_encrypted:
-                try:
-                    reader.decrypt("")
-                except Exception:
-                    raise ValueError("This PDF is password-protected. Please upload an unlocked PDF.")
-            text_content = "\n\n".join(
-                page.extract_text() or "" for page in reader.pages
-            ).strip()
-        except ValueError:
-            raise
-        except Exception as exc:
-            raise ValueError("This PDF could not be read. Please try saving it again as a standard PDF.") from exc
-        if not text_content:
-            raise ValueError("No selectable text was found in this PDF. It may be a scanned image; upload a clear JPG/PNG page or a text-based PDF.")
-        return text_content[:30000], None
+        reader = PdfReader(io.BytesIO(data))
+        text_content = "\n".join(
+            page.extract_text() or "" for page in reader.pages
+        )
+        return text_content[:25000], None
 
     if ext == "docx":
         doc = Document(io.BytesIO(data))
-        chunks = [p.text for p in doc.paragraphs if p.text.strip()]
-        for table in doc.tables:
-            for row in table.rows:
-                chunks.append(" | ".join(cell.text.strip() for cell in row.cells))
-        text_content = "\n".join(chunks).strip()
-        if not text_content:
-            raise ValueError("No readable text was found in this Word document.")
-        return text_content[:30000], None
+        text_content = "\n".join(p.text for p in doc.paragraphs)
+        return text_content[:25000], None
 
     if ext in {"txt", "md", "json", "csv"}:
-        text_content = data.decode("utf-8-sig", errors="replace").strip()
-        if not text_content:
-            raise ValueError("This file is empty or contains no readable text.")
-        return text_content[:30000], None
+        return data.decode("utf-8", errors="replace")[:25000], None
 
     if ext in IMAGE_EXTENSIONS:
         mime = {
@@ -297,6 +280,48 @@ def format_search_results(results):
     return "\n\n".join(lines)
 
 
+def ask_ollama(message, file_text="", image=None, search_results=None):
+    """Use Ollama's hosted cloud API as the primary provider."""
+    if not OLLAMA_API_KEY:
+        raise RuntimeError("Ollama API key is not configured.")
+    if image and not OLLAMA_SUPPORTS_IMAGES:
+        raise RuntimeError("Image input is disabled by OLLAMA_SUPPORTS_IMAGES.")
+
+    user_content = message or "Please examine and summarize the uploaded file."
+    if file_text:
+        user_content += "\n\nUploaded file content:\n" + file_text
+    if search_results is not None:
+        user_content += "\n\nLive search results:\n" + format_search_results(search_results)
+
+    user_message = {"role": "user", "content": user_content}
+    if image:
+        user_message["images"] = [image["data"]]
+
+    response = requests.post(
+        "https://ollama.com/api/chat",
+        headers={
+            "Authorization": f"Bearer {OLLAMA_API_KEY}",
+            "Content-Type": "application/json"
+        },
+        json={
+            "model": OLLAMA_MODEL,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                user_message
+            ],
+            "stream": False,
+            "options": {"num_predict": OLLAMA_MAX_OUTPUT_TOKENS}
+        },
+        timeout=(15, 120)
+    )
+    response.raise_for_status()
+    payload = response.json()
+    answer = (payload.get("message") or {}).get("content", "")
+    if not answer.strip():
+        raise RuntimeError("Ollama returned an empty answer.")
+    return answer
+
+
 def ask_gemini(message, file_text="", image=None, search_results=None):
     if not GEMINI_API_KEY:
         raise RuntimeError("Gemini API key is not configured.")
@@ -315,8 +340,8 @@ def ask_gemini(message, file_text="", image=None, search_results=None):
 
     if image:
         parts.append({
-            "inlineData": {
-                "mimeType": image["mime_type"],
+            "inline_data": {
+                "mime_type": image["mime_type"],
                 "data": image["data"]
             }
         })
@@ -325,7 +350,7 @@ def ask_gemini(message, file_text="", image=None, search_results=None):
         GEMINI_URL,
         params={"key": GEMINI_API_KEY},
         json={"contents": [{"parts": parts}]},
-        timeout=(4, 22)
+        timeout=45
     )
     response.raise_for_status()
     payload = response.json()
@@ -372,120 +397,41 @@ def ask_groq(message, file_text="", image=None, search_results=None):
             ],
             "temperature": 0.5
         },
-        timeout=(4, 18)
+        timeout=45
     )
     response.raise_for_status()
     payload = response.json()
     return payload["choices"][0]["message"]["content"]
 
 
-def ask_openai(message, file_text="", image=None, search_results=None):
-    if not OPENAI_API_KEY:
-        raise RuntimeError("OpenAI API key is not configured.")
-
-    user_text = message
-    if file_text:
-        user_text += "\n\nUploaded file content:\n" + file_text
-    if search_results is not None:
-        user_text += "\n\nLive search results:\n" + format_search_results(search_results)
-
-    if image:
-        user_content = [
-            {"type": "text", "text": user_text},
-            {
-                "type": "image_url",
-                "image_url": {
-                    "url": f"data:{image['mime_type']};base64,{image['data']}"
-                }
-            }
-        ]
-    else:
-        user_content = user_text
-
-    response = requests.post(
-        OPENAI_URL,
-        headers={
-            "Authorization": f"Bearer {OPENAI_API_KEY}",
-            "Content-Type": "application/json"
-        },
-        json={
-            "model": OPENAI_MODEL,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_content}
-            ]
-        },
-        timeout=(5, 45)
-    )
-    response.raise_for_status()
-    payload = response.json()
-    choices = payload.get("choices", [])
-    if not choices:
-        raise RuntimeError("OpenAI returned no answer.")
-    answer = choices[0].get("message", {}).get("content", "")
-    if isinstance(answer, list):
-        answer = "\n".join(
-            item.get("text", "") for item in answer if isinstance(item, dict)
-        )
-    if not isinstance(answer, str) or not answer.strip():
-        raise RuntimeError("OpenAI returned an empty answer.")
-    return answer
-
-
-def safe_provider_error(exc):
-    """Return a useful provider error without leaking API keys from request URLs."""
-    message = str(exc)
-    for secret in (OPENAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, TAVILY_API_KEY):
-        if secret:
-            message = message.replace(secret, "[REDACTED]")
-    message = re.sub(r"([?&](?:key|api_key|token)=)[^&\s]+", r"\1[REDACTED]", message, flags=re.I)
-    return message[:500]
-
-
 def generate_answer(message, file_text="", image=None, search_results=None):
     errors = []
+    providers = [
+        ("Ollama", bool(OLLAMA_API_KEY), ask_ollama),
+        ("Gemini", bool(GEMINI_API_KEY), ask_gemini),
+        ("Groq", bool(GROQ_API_KEY), ask_groq),
+    ]
 
-    # OpenAI is the primary provider. Gemini remains the image-capable backup;
-    # Groq remains a text/document backup. A failed provider does not stop fallback.
-    providers = ["OpenAI", "Gemini"] if image else ["OpenAI", "Groq", "Gemini"]
-    configured = {
-        "OpenAI": (OPENAI_API_KEY, ask_openai),
-        "Groq": (GROQ_API_KEY, ask_groq),
-        "Gemini": (GEMINI_API_KEY, ask_gemini),
-    }
-
-    for provider_name in providers:
-        api_key, provider_call = configured[provider_name]
-        if not api_key:
+    for provider_name, configured, provider_function in providers:
+        if not configured:
             continue
-        started = time.monotonic()
+        provider_started = time.monotonic()
         try:
-            answer = provider_call(message, file_text, image, search_results)
-            logger.info("%s answer completed in %.2f seconds", provider_name, time.monotonic() - started)
+            answer = provider_function(message, file_text, image, search_results)
+            logger.info(
+                "%s answer completed in %.2f seconds",
+                provider_name, time.monotonic() - provider_started
+            )
             return answer, provider_name
         except Exception as exc:
-            logger.warning("%s failed after %.2f seconds: %s", provider_name, time.monotonic() - started, safe_provider_error(exc))
-            errors.append(provider_name + ": " + safe_provider_error(exc))
+            logger.warning(
+                "%s failed after %.2f seconds: %s",
+                provider_name, time.monotonic() - provider_started, exc
+            )
+            errors.append(provider_name + ": " + str(exc))
 
-    if not (OPENAI_API_KEY or GEMINI_API_KEY or GROQ_API_KEY):
-        raise RuntimeError("No AI provider is configured. Add OPENAI_API_KEY in Render Environment.")
-    raise RuntimeError("All configured AI providers failed. " + " | ".join(errors))
-
-
-@app.after_request
-def prevent_stale_page_cache(response):
-    # Always revalidate the app shell and static assets so mobile browsers
-    # do not keep serving an older HTML/CSS/JS version after deployment.
-    if request.path == "/" or request.path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-    return response
-
-
-@app.errorhandler(413)
-def file_too_large(_error):
-    return jsonify({"error": "This upload is larger than the 10 MB limit. Please choose a smaller file."}), 413
+    detail = " | ".join(errors) or "No AI provider API key is configured."
+    raise RuntimeError(detail)
 
 
 @app.route("/")
@@ -503,9 +449,13 @@ def health():
     return jsonify({
         "status": "ok",
         "assistant": ASSISTANT_NAME,
-        "primary_model": OPENAI_MODEL,
-        "backup_model": GROQ_MODEL,
-        "openai_configured": bool(OPENAI_API_KEY),
+        "primary_provider": "Ollama",
+        "primary_model": OLLAMA_MODEL,
+        "backup_models": [model for configured, model in ((bool(GEMINI_API_KEY), GEMINI_MODEL), (bool(GROQ_API_KEY), GROQ_MODEL)) if configured],
+        "backup_model": GEMINI_MODEL if GEMINI_API_KEY else (GROQ_MODEL if GROQ_API_KEY else None),
+        "ollama_configured": bool(OLLAMA_API_KEY),
+        "ollama_supports_images": OLLAMA_SUPPORTS_IMAGES,
+        "ollama_max_output_tokens": OLLAMA_MAX_OUTPUT_TOKENS,
         "gemini_configured": bool(GEMINI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
         "tavily_configured": bool(TAVILY_API_KEY),
@@ -513,7 +463,7 @@ def health():
         "normal_chat_unlimited": True,
         "file_upload": True,
         "file_export": True,
-        "image_understanding": bool(OPENAI_API_KEY or GEMINI_API_KEY)
+        "image_understanding": bool(OLLAMA_API_KEY and OLLAMA_SUPPORTS_IMAGES) or bool(GEMINI_API_KEY)
     })
 
 
@@ -532,15 +482,10 @@ def chat():
 
     uploaded = request.files.get("file")
     if uploaded and uploaded.filename:
-        if not allowed_file(uploaded.filename):
-            return jsonify({"error": "This file type is not supported. Please upload PDF, DOCX, TXT, CSV, MD, JSON, PNG, JPG or WEBP."}), 400
         try:
             file_text, image = extract_file(uploaded)
         except Exception as exc:
-            logger.warning("File extraction failed for %s: %s", secure_filename(uploaded.filename), exc)
-            return jsonify({"error": str(exc) if isinstance(exc, ValueError) else "The uploaded file could not be read. Please try another copy."}), 400
-        if not message:
-            message = "Please examine and summarize the uploaded file. Explain its important points."
+            return jsonify({"error": f"File error: {exc}"}), 400
 
     # Search only when requested by the user.
     search_requested = live_search_requested
@@ -585,30 +530,13 @@ def chat():
         })
 
     except Exception as exc:
-        logger.error("Chat generation failed: %s", safe_provider_error(exc))
-        detail = safe_provider_error(exc)
-        if "No AI provider is configured" in detail:
-            user_error = "AI service is not configured yet. In Render, add OPENAI_API_KEY under Environment, then redeploy."
-        elif "Image analysis is not configured" in detail:
-            user_error = "Image analysis needs OPENAI_API_KEY or GEMINI_API_KEY. Add one in Render Environment, then redeploy."
-        elif "429" in detail or "RESOURCE_EXHAUSTED" in detail or "rate_limit" in detail.lower():
-            if image:
-                user_error = "Image analysis is temporarily rate-limited by Gemini. Please try again later. Your image was received, but Gemini must be available to analyse it."
-            else:
-                user_error = "The AI providers are temporarily rate-limited or busy. Your text question was received; please try again shortly. Normal chat does not use your daily Live Search allowance."
-        elif "503" in detail or "502" in detail or "504" in detail or "temporarily unavailable" in detail.lower():
-            if image:
-                user_error = "Gemini image analysis is temporarily unavailable. Please try again shortly."
-            else:
-                user_error = "The AI providers are temporarily unavailable. Your text question was received, but no provider completed the response. Please try again shortly."
-        elif "401" in detail or "403" in detail or "invalid_api_key" in detail.lower() or "unauthorized" in detail.lower():
-            user_error = "An AI provider rejected its API key. Check OPENAI_API_KEY, GEMINI_API_KEY and GROQ_API_KEY in Render Environment, then redeploy."
-        elif "404" in detail or "model_not_found" in detail.lower():
-            user_error = "An AI provider could not find the configured model. Check OPENAI_MODEL, GEMINI_MODEL and GROQ_MODEL in Render Environment."
-        else:
-            user_error = "Uniteaa AI could not complete this request. Please try again shortly. If this continues, the technical cause is recorded in the Render logs."
+        logger.exception("Chat generation failed")
         return jsonify({
-            "error": user_error,
+            "error": (
+                "Uniteaa AI could not get an answer from its configured "
+                "AI providers right now. Please try again later."
+            ),
+            "detail": str(exc)[:500],
             "usage": get_live_usage(),
             "live_search_limit_reached": limit_reached
         }), 503
