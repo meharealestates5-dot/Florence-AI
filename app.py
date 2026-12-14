@@ -409,6 +409,17 @@ def generate_answer(message, file_text="", image=None, search_results=None):
     raise RuntimeError("All configured AI providers failed. " + " | ".join(errors))
 
 
+@app.after_request
+def prevent_stale_page_cache(response):
+    # Always revalidate the app shell and static assets so mobile browsers
+    # do not keep serving an older HTML/CSS/JS version after deployment.
+    if request.path == "/" or request.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
+
+
 @app.errorhandler(413)
 def file_too_large(_error):
     return jsonify({"error": "This upload is larger than the 10 MB limit. Please choose a smaller file."}), 413
