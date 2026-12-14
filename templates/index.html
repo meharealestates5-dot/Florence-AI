@@ -19,7 +19,6 @@
 </script>
 <link rel="icon" type="image/png" href="{{ url_for('static', filename='Neon Orbit U Logo.png') }}" sizes="512x512">
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='Neon Orbit U Logo.png') }}">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <style>
 :root {
   --bg:#08111f; --panel:#101c2d; --panel2:#17263a; --text:#edf4ff;
@@ -367,57 +366,154 @@ function renderBasicMarkdown(source) {
   return out.join("\n");
 }
 
+function loadFirstAvailableScript(urls, test) {
+  return (async () => {
+    if (test()) return true;
+    let lastError;
+    for (const url of urls) {
+      try {
+        await loadScriptOnce(url, test);
+        if (test()) return true;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError || new Error("All script sources failed.");
+  })();
+}
+
+function loadFirstAvailableStyle(urls) {
+  return (async () => {
+    let lastError;
+    for (const url of urls) {
+      try {
+        await loadStyleOnce(url);
+        return true;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError || new Error("All stylesheet sources failed.");
+  })();
+}
+
+function restoreMathTokens(root, mathParts, useReadableFallback = false) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+
+  for (const node of nodes) {
+    let value = node.nodeValue;
+    let changed = false;
+    for (const part of mathParts) {
+      if (value.includes(part.token)) {
+        const replacement = useReadableFallback
+          ? latexToReadableText(part.expression)
+          : part.expression;
+        value = value.split(part.token).join(replacement);
+        changed = true;
+      }
+    }
+    if (changed) node.nodeValue = value;
+  }
+}
+
+function latexToReadableText(source) {
+  let value = String(source || "")
+    .replace(/^\\\[|\\\]$/g, "")
+    .replace(/^\\\(|\\\)$/g, "")
+    .replace(/\\boxed\s*\{([^{}]*)\}/g, "$1")
+    .replace(/\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, "($1)/($2)")
+    .replace(/\\sqrt\s*\{([^{}]*)\}/g, "√($1)")
+    .replace(/\\text\s*\{([^{}]*)\}/g, "$1")
+    .replace(/\\mathrm\s*\{([^{}]*)\}/g, "$1")
+    .replace(/\\mathbf\s*\{([^{}]*)\}/g, "$1")
+    .replace(/\\left|\\right/g, "")
+    .replace(/\\cdot/g, "·")
+    .replace(/\\times/g, "×")
+    .replace(/\\div/g, "÷")
+    .replace(/\\pm/g, "±")
+    .replace(/\\pi/g, "π")
+    .replace(/\\infty/g, "∞")
+    .replace(/\\leq|\\le/g, "≤")
+    .replace(/\\geq|\\ge/g, "≥")
+    .replace(/\\neq|\\ne/g, "≠")
+    .replace(/\\approx/g, "≈")
+    .replace(/\\rightarrow|\\to/g, "→")
+    .replace(/\\Rightarrow/g, "⇒")
+    .replace(/\\quad|\\qquad/g, " ")
+    .replace(/\\,/g, " ")
+    .replace(/[{}]/g, "")
+    .replace(/\\\\/g, " ")
+    .replace(/\\[a-zA-Z]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return value;
+}
+
 async function renderAssistantContent(body, content) {
   const original = String(content || "");
   let markdownSource = normalizeAnswerSource(original);
   const mathParts = [];
 
-  // Protect display and inline LaTeX from Markdown parsing, then restore it as text.
-  markdownSource = markdownSource.replace(/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g, match => {
-    const token = "UNITEAA_MATH_TOKEN_" + mathParts.length + "_END";
-    mathParts.push({token, expression:match});
-    return token;
-  });
+  // Shield LaTeX while Markdown is parsed, then restore it for KaTeX.
+  markdownSource = markdownSource.replace(/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$\$([\s\S]+?)\$\$|(^|[^\\])\$([^\n$]+)\$/g,
+    (match, display, inline, dollarDisplay, dollarPrefix, dollarInline) => {
+      const expression = display !== undefined ? "\\[" + display + "\\]"
+        : inline !== undefined ? "\\(" + inline + "\\)"
+        : dollarDisplay !== undefined ? "$$" + dollarDisplay + "$$"
+        : "$" + dollarInline + "$";
+      const token = "UNITEAA_MATH_TOKEN_" + mathParts.length + "_END";
+      mathParts.push({token, expression});
+      return (dollarPrefix || "") + token;
+    });
+
+  const markedUrls = [
+    "https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js",
+    "https://unpkg.com/marked@15.0.7/marked.min.js"
+  ];
+  const purifierUrls = [
+    "https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.2.6/purify.min.js"
+  ];
 
   try {
     await Promise.all([
-      loadScriptOnce("https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js", () => Boolean(window.marked && window.marked.parse)),
-      loadScriptOnce("https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js", () => Boolean(window.DOMPurify && window.DOMPurify.sanitize))
+      loadFirstAvailableScript(markedUrls, () => Boolean(window.marked && window.marked.parse)),
+      loadFirstAvailableScript(purifierUrls, () => Boolean(window.DOMPurify && window.DOMPurify.sanitize))
     ]);
     const rendered = window.marked.parse(markdownSource, {gfm:true, breaks:true});
     body.innerHTML = window.DOMPurify.sanitize(rendered);
   } catch (error) {
-    console.warn("Markdown renderer could not load; using safe plain-text fallback.", error);
-    body.innerHTML = renderBasicMarkdown(normalizeAnswerSource(original));
-    // Keep math delimiters visible as readable text if KaTeX is unreachable.
-    body.querySelectorAll("p, li, td, th").forEach(node => {
-      node.style.overflowWrap = "anywhere";
-    });
-    return;
+    console.warn("External Markdown libraries unavailable; using the built-in safe renderer.", error);
+    body.innerHTML = renderBasicMarkdown(markdownSource);
   }
 
-  if (!mathParts.length && !/\$\$[\s\S]+?\$\$/.test(markdownSource) && !/(^|[^\\])\$[^\n$]+\$/.test(markdownSource)) return;
+  if (!mathParts.length && !/\$\$[\s\S]+?\$\$/.test(markdownSource) &&
+      !/(^|[^\\])\$[^\n$]+\$/.test(markdownSource)) return;
 
+  // Try independent CDN sources. A temporary failure at one CDN should not
+  // leave raw LaTeX delimiters in the customer's answer.
   try {
     await Promise.all([
-      loadStyleOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"),
-      loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js", () => Boolean(window.katex)),
-      loadScriptOnce("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js", () => Boolean(window.renderMathInElement))
+      loadFirstAvailableStyle([
+        "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css",
+        "https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.css",
+        "https://unpkg.com/katex@0.16.11/dist/katex.min.css"
+      ]),
+      loadFirstAvailableScript([
+        "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js",
+        "https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/katex.min.js",
+        "https://unpkg.com/katex@0.16.11/dist/katex.min.js"
+      ], () => Boolean(window.katex)),
+      loadFirstAvailableScript([
+        "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js",
+        "https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js",
+        "https://unpkg.com/katex@0.16.11/dist/contrib/auto-render.min.js"
+      ], () => Boolean(window.renderMathInElement))
     ]);
 
-    if (mathParts.length) {
-      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-      const textNodes = [];
-      while (walker.nextNode()) textNodes.push(walker.currentNode);
-      for (const node of textNodes) {
-        for (const part of mathParts) {
-          if (node.nodeValue.includes(part.token)) {
-            node.nodeValue = node.nodeValue.split(part.token).join(part.expression);
-          }
-        }
-      }
-    }
-
+    restoreMathTokens(body, mathParts, false);
     window.renderMathInElement(body, {
       delimiters:[
         {left:"$$",right:"$$",display:true},
@@ -430,13 +526,15 @@ async function renderAssistantContent(body, content) {
       strict:"ignore"
     });
   } catch (error) {
-    // Keep already-rendered Markdown even if the optional math CDN is unavailable.
-    console.warn("Math renderer could not load; Markdown remains available.", error);
-    for (const part of mathParts) {
-      body.innerHTML = body.innerHTML.split(part.token).join(
-        window.DOMPurify.sanitize(part.expression)
-      );
-    }
+    console.warn("Math display libraries unavailable; showing clean readable math instead.", error);
+    restoreMathTokens(body, mathParts, true);
+    // Also clean up any unshielded delimiters in providers' output.
+    body.querySelectorAll("p, li, td, th, h1, h2, h3, h4").forEach(node => {
+      node.textContent = node.textContent
+        .replace(/\\\[|\\\]|\\\(|\\\)/g, "")
+        .replace(/\$\$/g, "");
+      node.style.overflowWrap = "anywhere";
+    });
   }
 }
 async function addMessage(role, content, sources = []) {
