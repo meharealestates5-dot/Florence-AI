@@ -45,10 +45,13 @@ ASSISTANT_NAME = "Uniteaa AI"
 CREATOR_NAME = "M. Mehanethra"
 NATIVE_PLACE = "Thanjavur, Tamil Nadu"
 
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY", "")
 
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-5.5")
+OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
@@ -377,22 +380,74 @@ def ask_groq(message, file_text="", image=None, search_results=None):
     return payload["choices"][0]["message"]["content"]
 
 
+def ask_openai(message, file_text="", image=None, search_results=None):
+    if not OPENAI_API_KEY:
+        raise RuntimeError("OpenAI API key is not configured.")
+
+    user_text = message
+    if file_text:
+        user_text += "\n\nUploaded file content:\n" + file_text
+    if search_results is not None:
+        user_text += "\n\nLive search results:\n" + format_search_results(search_results)
+
+    if image:
+        user_content = [
+            {"type": "text", "text": user_text},
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{image['mime_type']};base64,{image['data']}"
+                }
+            }
+        ]
+    else:
+        user_content = user_text
+
+    response = requests.post(
+        OPENAI_URL,
+        headers={
+            "Authorization": f"Bearer {OPENAI_API_KEY}",
+            "Content-Type": "application/json"
+        },
+        json={
+            "model": OPENAI_MODEL,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_content}
+            ]
+        },
+        timeout=(5, 45)
+    )
+    response.raise_for_status()
+    payload = response.json()
+    choices = payload.get("choices", [])
+    if not choices:
+        raise RuntimeError("OpenAI returned no answer.")
+    answer = choices[0].get("message", {}).get("content", "")
+    if isinstance(answer, list):
+        answer = "\n".join(
+            item.get("text", "") for item in answer if isinstance(item, dict)
+        )
+    if not isinstance(answer, str) or not answer.strip():
+        raise RuntimeError("OpenAI returned an empty answer.")
+    return answer
+
+
 def generate_answer(message, file_text="", image=None, search_results=None):
     errors = []
 
-    # Image understanding requires Gemini. For text and document questions,
-    # try Groq first to avoid waiting for a slow primary-provider timeout.
-    providers = ["Gemini", "Groq"] if image else ["Groq", "Gemini"]
+    # OpenAI is the primary provider. Gemini remains the image-capable backup;
+    # Groq remains a text/document backup. A failed provider does not stop fallback.
+    providers = ["OpenAI", "Gemini"] if image else ["OpenAI", "Groq", "Gemini"]
     configured = {
-        "Gemini": (GEMINI_API_KEY, ask_gemini),
+        "OpenAI": (OPENAI_API_KEY, ask_openai),
         "Groq": (GROQ_API_KEY, ask_groq),
+        "Gemini": (GEMINI_API_KEY, ask_gemini),
     }
 
     for provider_name in providers:
         api_key, provider_call = configured[provider_name]
         if not api_key:
-            continue
-        if image and provider_name == "Groq":
             continue
         started = time.monotonic()
         try:
@@ -403,10 +458,8 @@ def generate_answer(message, file_text="", image=None, search_results=None):
             logger.warning("%s failed after %.2f seconds: %s", provider_name, time.monotonic() - started, exc)
             errors.append(provider_name + ": " + str(exc))
 
-    if image and not GEMINI_API_KEY:
-        raise RuntimeError("Image analysis is not configured: add GEMINI_API_KEY in Render Environment.")
-    if not GEMINI_API_KEY and not GROQ_API_KEY:
-        raise RuntimeError("No AI provider is configured. Add GEMINI_API_KEY or GROQ_API_KEY in Render Environment.")
+    if not (OPENAI_API_KEY or GEMINI_API_KEY or GROQ_API_KEY):
+        raise RuntimeError("No AI provider is configured. Add OPENAI_API_KEY in Render Environment.")
     raise RuntimeError("All configured AI providers failed. " + " | ".join(errors))
 
 
@@ -441,8 +494,9 @@ def health():
     return jsonify({
         "status": "ok",
         "assistant": ASSISTANT_NAME,
-        "primary_model": GEMINI_MODEL,
+        "primary_model": OPENAI_MODEL,
         "backup_model": GROQ_MODEL,
+        "openai_configured": bool(OPENAI_API_KEY),
         "gemini_configured": bool(GEMINI_API_KEY),
         "groq_configured": bool(GROQ_API_KEY),
         "tavily_configured": bool(TAVILY_API_KEY),
@@ -450,7 +504,7 @@ def health():
         "normal_chat_unlimited": True,
         "file_upload": True,
         "file_export": True,
-        "image_understanding": bool(GEMINI_API_KEY)
+        "image_understanding": bool(OPENAI_API_KEY or GEMINI_API_KEY)
     })
 
 
@@ -525,9 +579,9 @@ def chat():
         logger.exception("Chat generation failed")
         detail = str(exc)[:500]
         if "No AI provider is configured" in detail:
-            user_error = "AI service is not configured yet. In Render, add GEMINI_API_KEY or GROQ_API_KEY under Environment, then redeploy."
+            user_error = "AI service is not configured yet. In Render, add OPENAI_API_KEY under Environment, then redeploy."
         elif "Image analysis is not configured" in detail:
-            user_error = "Image analysis needs GEMINI_API_KEY. Add it in Render Environment, then redeploy. Text and document uploads can use GROQ_API_KEY."
+            user_error = "Image analysis needs OPENAI_API_KEY or GEMINI_API_KEY. Add one in Render Environment, then redeploy."
         elif "429" in detail or "RESOURCE_EXHAUSTED" in detail or "rate_limit" in detail.lower():
             if image:
                 user_error = "Image analysis is temporarily rate-limited by Gemini. Please try again later. Your image was received, but Gemini must be available to analyse it."
@@ -539,9 +593,9 @@ def chat():
             else:
                 user_error = "The AI providers are temporarily unavailable. Your text question was received, but no provider completed the response. Please try again shortly."
         elif "401" in detail or "403" in detail or "invalid_api_key" in detail.lower() or "unauthorized" in detail.lower():
-            user_error = "An AI provider rejected its API key. Check GEMINI_API_KEY and GROQ_API_KEY in Render Environment, then redeploy."
+            user_error = "An AI provider rejected its API key. Check OPENAI_API_KEY, GEMINI_API_KEY and GROQ_API_KEY in Render Environment, then redeploy."
         elif "404" in detail or "model_not_found" in detail.lower():
-            user_error = "An AI provider could not find the configured model. Check GEMINI_MODEL and GROQ_MODEL in Render Environment."
+            user_error = "An AI provider could not find the configured model. Check OPENAI_MODEL, GEMINI_MODEL and GROQ_MODEL in Render Environment."
         else:
             user_error = "Uniteaa AI could not complete this request. Please try again shortly. If this continues, the technical cause is recorded in the Render logs."
         return jsonify({
