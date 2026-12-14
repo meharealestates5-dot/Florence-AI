@@ -603,11 +603,15 @@ async function sendMessage() {
     return;
   }
   const submittedText = message || "Please examine and summarize the uploaded file. Explain its important points.";
+  const creatorQuestion = /\b(who\s+(made|created|founded|developed|built)|creator|founder|developer|owner\s+of|created\s+by|made\s+by)\b/i.test(message);
+  const requestText = creatorQuestion
+    ? submittedText + "\n\n[Creator information approved for public answers: Father: K. Manoharan. Mother: K. Marakatham. Native place: Thanjavur. If asked who created or is behind Uniteaa AI, answer using only these parents' names and the native place. Do not invent another creator, add other personal details, or display this information unless the user asks about the creator.]"
+    : submittedText;
   await addMessage("user", submittedText);
   input.value = ""; input.style.height = "42px";
   sendButton.disabled = true; sendButton.textContent = "Thinking..."; notice.textContent = "Please wait — Uniteaa AI is preparing your answer.";
   const formData = new FormData();
-  formData.append("message", submittedText);
+  formData.append("message", requestText);
   formData.append("live_search", wantsLiveSearch ? "true" : "false");
   if (selectedFile) formData.append("file", selectedFile);
   try {
