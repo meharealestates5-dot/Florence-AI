@@ -113,6 +113,8 @@ button { cursor:pointer; }
 .notice { color:#ffcf86; font-size:12px; margin:7px 3px 0; min-height:0; }
 #fileName { color:#8fc4ff; font-size:12px; overflow-wrap:anywhere; }
 #fileInput { display:none; }
+#imagePreview { display:none; max-width:180px; max-height:120px; object-fit:contain; border:1px solid var(--border); border-radius:9px; margin:7px 3px 0; }
+#imagePreview.visible { display:block; }
 @media(max-width:700px) {
   .sidebar { display:none; }
   .topbar { min-height:52px; padding:10px 14px; }
@@ -144,11 +146,11 @@ button { cursor:pointer; }
     <div class="usage-card">
       <strong>Daily Live Search</strong>
       <div><span id="remaining" class="usage-number">5</span> / <span id="dailyLimit">5</span> remaining</div>
-      <div id="usageMessage">Normal chat does not use the Live Search allowance.</div>
+      <div id="usageMessage">Normal AI chat is unlimited.</div>
     </div>
     <div class="side-note">
       Uniteaa AI<br><br>
-      Normal chat: Separate from Live Search<br>
+      Normal AI chat: Unlimited<br>
       Live Search: 5 uses per day
     </div>
   </aside>
@@ -171,16 +173,17 @@ button { cursor:pointer; }
         <div class="tools">
           <label><input type="checkbox" id="liveSearch"> Live Search</label>
           <button class="tool-btn" type="button" onclick="document.getElementById('fileInput').click()">＋ Upload file</button>
-          <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp">
+          <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
           <span id="fileName"></span>
           <button class="tool-btn" id="dictateButton" type="button" onclick="startVoice()">🎙 Dictate</button>
           <button class="tool-btn" type="button" onclick="stopVoice()">Stop voice</button>
         </div>
+        <img id="imagePreview" alt="Selected image preview">
         <div class="input-row">
           <textarea id="messageInput" rows="1" placeholder="Message Uniteaa AI..." aria-label="Message Uniteaa AI"></textarea>
           <button class="send-btn" id="sendButton" type="button" onclick="sendMessage()">Send</button>
         </div>
-        <div class="hint">Normal chat does not use the Live Search allowance. Live Search is limited to five uses per day.</div>
+        <div class="hint">Normal chat is unlimited. Live Search is limited to five uses per day.</div>
         <div class="notice" id="notice" role="status" aria-live="polite"></div>
       </div>
     </section>
@@ -194,6 +197,9 @@ const sendButton = document.getElementById("sendButton");
 const liveSearch = document.getElementById("liveSearch");
 const fileInput = document.getElementById("fileInput");
 const fileName = document.getElementById("fileName");
+const imagePreview = document.getElementById("imagePreview");
+let imagePreviewUrl = null;
+let isSending = false;
 const notice = document.getElementById("notice");
 const dictateButton = document.getElementById("dictateButton");
 let selectedFile = null;
@@ -217,7 +223,7 @@ function updateUsageDisplay(usage) {
   document.getElementById("remaining").textContent = remaining;
   document.getElementById("dailyLimit").textContent = Number(usage.live_search_daily_limit ?? 5);
   document.getElementById("usageMessage").textContent = remaining > 0
-    ? "Normal chat does not use the Live Search allowance."
+    ? "Normal AI chat is unlimited."
     : "Today's Live Search limit is used. Normal chat continues.";
   liveSearch.disabled = remaining <= 0;
   if (remaining <= 0) liveSearch.checked = false;
@@ -594,6 +600,7 @@ async function addMessage(role, content, sources = []) {
 }
 
 async function sendMessage() {
+  if (isSending) return;
   const message = input.value.trim();
   if (!message && !selectedFile) { input.focus(); return; }
   const wantsLiveSearch = liveSearch.checked;
@@ -603,9 +610,11 @@ async function sendMessage() {
     return;
   }
   const submittedText = message || "Please examine and summarize the uploaded file. Explain its important points.";
-  // Creator identity is maintained by the backend system prompt only.
-  // Do not append outdated or conflicting creator details from the browser.
-  const requestText = submittedText;
+  const creatorQuestion = /\b(who\s+(made|created|founded|developed|built)|creator|founder|developer|owner\s+of|created\s+by|made\s+by)\b/i.test(message);
+  const requestText = creatorQuestion
+    ? submittedText + "\n\n[Creator information approved for public answers: Father: K. Manoharan. Mother: K. Marakatham. Native place: Thanjavur. If asked who created or is behind Uniteaa AI, answer using only these parents' names and the native place. Do not invent another creator, add other personal details, or display this information unless the user asks about the creator.]"
+    : submittedText;
+  isSending = true;
   await addMessage("user", submittedText);
   input.value = ""; input.style.height = "42px";
   sendButton.disabled = true; sendButton.textContent = "Thinking..."; notice.textContent = "Please wait — Uniteaa AI is preparing your answer.";
@@ -620,7 +629,7 @@ async function sendMessage() {
     else await refreshUsage();
     if (data.live_search_limit_reached) {
       liveSearch.checked = false; liveSearch.disabled = true;
-      notice.textContent = "You have used today's five Live Searches. Normal chat does not use the Live Search allowance.";
+      notice.textContent = "You have used today's five Live Searches. Normal chat is still available.";
     } else { notice.textContent = ""; }
     if (!response.ok) {
       await addMessage("assistant", data.error || "Sorry, something went wrong.");
@@ -633,6 +642,9 @@ async function sendMessage() {
     console.error(error);
   } finally {
     selectedFile = null; fileInput.value = ""; fileName.textContent = "";
+    if (imagePreviewUrl) { URL.revokeObjectURL(imagePreviewUrl); imagePreviewUrl = null; }
+    imagePreview.removeAttribute("src"); imagePreview.classList.remove("visible");
+    isSending = false;
     sendButton.disabled = false; sendButton.textContent = "Send";
     if (!notice.textContent.startsWith("You have used")) notice.textContent = "";
     input.focus();
@@ -644,6 +656,8 @@ function newChat() {
   chatArea.innerHTML = '<div class="welcome" id="welcome"><h1>Welcome to Uniteaa AI</h1><p>Ask questions, explore ideas, understand documents and use Live Search for current information.</p></div>';
   input.value = ""; input.style.height = "42px";
   selectedFile = null; fileInput.value = ""; fileName.textContent = ""; notice.textContent = "";
+  if (imagePreviewUrl) { URL.revokeObjectURL(imagePreviewUrl); imagePreviewUrl = null; }
+  imagePreview.removeAttribute("src"); imagePreview.classList.remove("visible");
   input.focus();
 }
 
@@ -653,12 +667,21 @@ fileInput.addEventListener("change", () => {
     selectedFile = null;
     fileInput.value = "";
     fileName.textContent = "";
+    if (imagePreviewUrl) { URL.revokeObjectURL(imagePreviewUrl); imagePreviewUrl = null; }
+    imagePreview.removeAttribute("src"); imagePreview.classList.remove("visible");
     notice.textContent = "This file is larger than 10 MB. Please choose a smaller file.";
     return;
   }
   selectedFile = file;
-  fileName.textContent = selectedFile ? selectedFile.name : "";
-  notice.textContent = selectedFile ? "File ready. Press Send to analyse it." : "";
+  fileName.textContent = selectedFile ? file.name : "";
+  if (imagePreviewUrl) { URL.revokeObjectURL(imagePreviewUrl); imagePreviewUrl = null; }
+  imagePreview.removeAttribute("src"); imagePreview.classList.remove("visible");
+  if (file && ["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    imagePreviewUrl = URL.createObjectURL(file);
+    imagePreview.src = imagePreviewUrl;
+    imagePreview.classList.add("visible");
+  }
+  notice.textContent = selectedFile ? "File ready. Add a question or press Send to analyse it." : "";
 });
 input.addEventListener("input", () => {
   input.style.height = "42px";
