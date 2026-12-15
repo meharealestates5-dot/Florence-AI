@@ -32,7 +32,9 @@ except Exception:
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-this-secret-in-render")
 
-app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
+app.config["MAX_FORM_MEMORY_SIZE"] = 12 * 1024 * 1024
+MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = True
@@ -115,7 +117,7 @@ def get_live_usage():
         "live_search_used": used,
         "live_search_remaining": max(0, DAILY_LIVE_SEARCH_LIMIT - used),
         "live_search_daily_limit": DAILY_LIVE_SEARCH_LIMIT,
-        "normal_chat_unlimited": False,
+        "normal_chat_unlimited": True,
         "normal_chat_uses_live_search_quota": False
     }
 
@@ -145,9 +147,11 @@ def extract_file(file):
     if ext not in ALLOWED_EXTENSIONS:
         raise ValueError("This file type is not supported.")
 
-    data = file.read()
+    data = file.read(MAX_UPLOAD_FILE_BYTES + 1)
     if not data:
-        return "", None
+        raise ValueError("The uploaded file is empty. Please choose another file.")
+    if len(data) > MAX_UPLOAD_FILE_BYTES:
+        raise ValueError("The file is larger than 10 MB. Please upload a smaller file.")
 
     if ext == "pdf":
         reader = PdfReader(io.BytesIO(data))
@@ -396,10 +400,11 @@ def ask_gemini(message, file_text="", image=None, search_results=None):
     if not GEMINI_API_KEY:
         raise RuntimeError("Gemini API key is not configured.")
 
+    user_question = (message or "Please carefully examine the uploaded image. Describe what is visible, read any legible text, explain diagrams or charts, and answer the user's likely question. If it contains a school exercise, solve it step by step.").strip()
     parts = [{
         "text": (
             SYSTEM_PROMPT
-            + "\n\nUser question:\n" + message
+            + "\n\nUser question:\n" + user_question
             + ("\n\nUploaded file content:\n" + file_text if file_text else "")
             + (
                 "\n\nLive search results:\n" + format_search_results(search_results)
@@ -491,10 +496,12 @@ def _provider_error_label(provider_name, exc):
 def generate_answer(message, file_text="", image=None, search_results=None):
     errors = []
     if image:
+        # Gemini first for image uploads: it accepts standard inline image data
+        # and avoids waiting on a text-only or incorrectly configured provider.
         providers = [
+            ("Gemini Vision", bool(GEMINI_API_KEY), ask_gemini),
             ("Cloudflare Workers AI Vision", bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN), ask_cloudflare),
             ("Ollama Vision", bool(OLLAMA_API_KEY and OLLAMA_SUPPORTS_IMAGES), ask_ollama),
-            ("Gemini Vision", bool(GEMINI_API_KEY), ask_gemini),
         ]
     else:
         providers = [
@@ -554,7 +561,7 @@ def health():
         "backup_models": [model for configured, model in ((bool(OLLAMA_API_KEY), OLLAMA_MODEL), (bool(GEMINI_API_KEY), GEMINI_MODEL), (bool(GROQ_API_KEY), GROQ_MODEL)) if configured],
         "backup_model": OLLAMA_MODEL if OLLAMA_API_KEY else (GEMINI_MODEL if GEMINI_API_KEY else (GROQ_MODEL if GROQ_API_KEY else None)),
         "live_search_daily_limit": DAILY_LIVE_SEARCH_LIMIT,
-        "normal_chat_unlimited": False,
+        "normal_chat_unlimited": True,
         "normal_chat_uses_live_search_quota": False,
         "file_upload": True,
         "file_export": True,
@@ -581,6 +588,12 @@ def chat():
             file_text, image = extract_file(uploaded)
         except Exception as exc:
             return jsonify({"error": f"File error: {exc}"}), 400
+        if image and not message:
+            message = (
+                "Please examine this image carefully. Describe the visible content, "
+                "read any legible text, explain any diagram or chart, and solve any "
+                "visible question step by step."
+            )
 
     # Search only when requested by the user.
     search_requested = live_search_requested
@@ -626,9 +639,19 @@ def chat():
 
     except Exception as exc:
         logger.exception("Chat generation failed")
+        detail = str(exc)[:500]
+        if image is not None:
+            user_error = (
+                "I received the image, but none of the configured vision providers "
+                "could analyse it. Check that GEMINI_API_KEY is valid and that "
+                "GEMINI_MODEL is a vision-capable model (for example gemini-2.5-flash), "
+                "then try again."
+            )
+        else:
+            user_error = "Sorry, I couldn't prepare an answer just now. Please try again in a moment."
         return jsonify({
-            "error": "Sorry, I couldn't prepare an answer just now. Please try again in a moment.",
-            "detail": str(exc)[:500],
+            "error": user_error,
+            "detail": detail,
             "usage": get_live_usage(),
             "live_search_limit_reached": limit_reached
         }), 503
