@@ -557,7 +557,9 @@ async function addMessage(role, content, sources = []) {
   chatArea.scrollTop = chatArea.scrollHeight;
   if (role === "assistant") {
     // The renderer paints a safe fallback immediately, then awaits any upgrades.
-    await renderAssistantContent(body, content);
+    // Paint the safe built-in Markdown immediately. Load optional formatting libraries
+    // in the background so a slow CDN never holds up the Send button or next message.
+    void renderAssistantContent(body, content);
   }
 
   if (role === "assistant") {
