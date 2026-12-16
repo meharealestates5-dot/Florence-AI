@@ -110,6 +110,9 @@ button { cursor:pointer; }
 .send-btn { background:var(--accent); color:#061426; border:0; border-radius:10px; padding:12px 17px; font-weight:bold; min-height:42px; }
 .send-btn:disabled { opacity:.5; cursor:not-allowed; }
 .hint { color:var(--muted); font-size:11px; margin:8px 3px 0; }
+.refresh-help { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:9px 3px 0; }
+.refresh-btn { display:inline-flex; align-items:center; gap:6px; color:#dceaff; background:#1a2c43; border:1px solid #385575; border-radius:8px; padding:7px 10px; font-size:12px; font-weight:600; }
+.refresh-help-text { color:var(--muted); font-size:11px; line-height:1.5; }
 .notice { color:#ffcf86; font-size:12px; margin:7px 3px 0; min-height:0; }
 #fileName { color:#8fc4ff; font-size:12px; overflow-wrap:anywhere; }
 #fileInput { display:none; }
@@ -184,6 +187,10 @@ button { cursor:pointer; }
           <button class="send-btn" id="sendButton" type="button" onclick="sendMessage()">Send</button>
         </div>
         <div class="hint">Normal chat is unlimited. Live Search is limited to five uses per day.</div>
+        <div class="refresh-help">
+          <button class="refresh-btn" type="button" onclick="reloadUniteaaAI()" aria-label="Reload Uniteaa AI">↻ Reload</button>
+          <span class="refresh-help-text">Formatting சரியாகத் தெரியவில்லையா? இந்த Reload பட்டனை அழுத்தி Uniteaa AI-ஐ மீண்டும் திறக்கவும்.</span>
+        </div>
         <div class="notice" id="notice" role="status" aria-live="polite"></div>
       </div>
     </section>
@@ -191,6 +198,11 @@ button { cursor:pointer; }
 </div>
 
 <script>
+function reloadUniteaaAI() {
+  const confirmed = window.confirm("Reload Uniteaa AI? Any conversation currently on this page may be lost.");
+  if (confirmed) window.location.reload();
+}
+
 const chatArea = document.getElementById("chatArea");
 const input = document.getElementById("messageInput");
 const sendButton = document.getElementById("sendButton");
