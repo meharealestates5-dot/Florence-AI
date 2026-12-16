@@ -173,7 +173,7 @@ button { cursor:pointer; }
         <div class="tools">
           <label><input type="checkbox" id="liveSearch"> Live Search</label>
           <button class="tool-btn" type="button" onclick="document.getElementById('fileInput').click()">＋ Upload file</button>
-          <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
+          <input type="file" id="fileInput" accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" aria-label="Choose a document or image">
           <span id="fileName"></span>
           <button class="tool-btn" id="dictateButton" type="button" onclick="startVoice()">🎙 Dictate</button>
           <button class="tool-btn" type="button" onclick="stopVoice()">Stop voice</button>
@@ -462,7 +462,7 @@ async function renderAssistantContent(body, content) {
   let markdownSource = normalizeAnswerSource(original);
   const mathParts = [];
 
-  // Shield LaTeX while Markdown is parsed, then restore it for KaTeX.
+  // Protect LaTeX while Markdown is parsed.
   markdownSource = markdownSource.replace(/\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$\$([\s\S]+?)\$\$|(^|[^\\])\$([^\n$]+)\$/g,
     (match, display, inline, dollarDisplay, dollarPrefix, dollarInline) => {
       const expression = display !== undefined ? "\\[" + display + "\\]"
@@ -473,6 +473,11 @@ async function renderAssistantContent(body, content) {
       mathParts.push({token, expression});
       return (dollarPrefix || "") + token;
     });
+
+  // Render a safe built-in version immediately. The answer is readable even
+  // when a CDN is slow or unavailable; external libraries only enhance it.
+  body.innerHTML = renderBasicMarkdown(markdownSource);
+  restoreMathTokens(body, mathParts, true);
 
   const markedUrls = [
     "https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js",
@@ -491,15 +496,12 @@ async function renderAssistantContent(body, content) {
     const rendered = window.marked.parse(markdownSource, {gfm:true, breaks:true});
     body.innerHTML = window.DOMPurify.sanitize(rendered);
   } catch (error) {
-    console.warn("External Markdown libraries unavailable; using the built-in safe renderer.", error);
-    body.innerHTML = renderBasicMarkdown(markdownSource);
+    console.warn("Using built-in Markdown renderer; external Markdown library unavailable.", error);
+    // Keep the already-rendered safe fallback.
   }
 
-  if (!mathParts.length && !/\$\$[\s\S]+?\$\$/.test(markdownSource) &&
-      !/(^|[^\\])\$[^\n$]+\$/.test(markdownSource)) return;
+  if (!mathParts.length) return;
 
-  // Try independent CDN sources. A temporary failure at one CDN should not
-  // leave raw LaTeX delimiters in the customer's answer.
   try {
     await Promise.all([
       loadFirstAvailableStyle([
@@ -532,15 +534,10 @@ async function renderAssistantContent(body, content) {
       strict:"ignore"
     });
   } catch (error) {
-    console.warn("Math display libraries unavailable; showing clean readable math instead.", error);
+    console.warn("Using readable math fallback; KaTeX could not be loaded.", error);
+    // The initial readable math is already present; restore again in case the
+    // Markdown upgrade replaced it with protected tokens.
     restoreMathTokens(body, mathParts, true);
-    // Also clean up any unshielded delimiters in providers' output.
-    body.querySelectorAll("p, li, td, th, h1, h2, h3, h4").forEach(node => {
-      node.textContent = node.textContent
-        .replace(/\\\[|\\\]|\\\(|\\\)/g, "")
-        .replace(/\$\$/g, "");
-      node.style.overflowWrap = "anywhere";
-    });
   }
 }
 async function addMessage(role, content, sources = []) {
@@ -556,12 +553,11 @@ async function addMessage(role, content, sources = []) {
   body.className = "message-content";
   body.textContent = content;
   wrapper.appendChild(body);
-  // Put the answer on screen immediately; formatting enhances it in the background.
   chatArea.appendChild(wrapper);
   chatArea.scrollTop = chatArea.scrollHeight;
   if (role === "assistant") {
-    // Render asynchronously so the answer appears immediately while formatting loads.
-    void renderAssistantContent(body, content);
+    // The renderer paints a safe fallback immediately, then awaits any upgrades.
+    await renderAssistantContent(body, content);
   }
 
   if (role === "assistant") {
@@ -610,10 +606,7 @@ async function sendMessage() {
     return;
   }
   const submittedText = message || "Please examine and summarize the uploaded file. Explain its important points.";
-  const creatorQuestion = /\b(who\s+(made|created|founded|developed|built)|creator|founder|developer|owner\s+of|created\s+by|made\s+by)\b/i.test(message);
-  const requestText = creatorQuestion
-    ? submittedText + "\n\n[Creator information approved for public answers: Father: K. Manoharan. Mother: K. Marakatham. Native place: Thanjavur. If asked who created or is behind Uniteaa AI, answer using only these parents' names and the native place. Do not invent another creator, add other personal details, or display this information unless the user asks about the creator.]"
-    : submittedText;
+  const requestText = submittedText;
   isSending = true;
   await addMessage("user", submittedText);
   input.value = ""; input.style.height = "42px";
