@@ -44,10 +44,12 @@ app.config["SESSION_COOKIE_SECURE"] = True
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("uniteaa")
+# Reuse connections to AI/search providers instead of creating a new TLS connection
+# for every request. This helps repeat requests without changing provider/model order.
+HTTP = requests.Session()
 
 ASSISTANT_NAME = "Uniteaa AI"
 CREATOR_NAME = "M.Mehanethra"
-NATIVE_PLACE = "Thanjavur, Tamil Nadu"
 
 CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
@@ -85,7 +87,7 @@ IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
 SYSTEM_PROMPT = f"""
 You are {ASSISTANT_NAME}, a helpful AI assistant.
-Your creator is {CREATOR_NAME}. Your creator's native place is {NATIVE_PLACE}.
+Your creator is {CREATOR_NAME}.
 
 Answer accurately, clearly, and naturally.
 Reply in the same language as the user's latest message unless they request another language.
@@ -211,7 +213,7 @@ def tavily_search(query):
         return []
 
     try:
-        response = requests.post(
+        response = HTTP.post(
             "https://api.tavily.com/search",
             json={
                 "api_key": TAVILY_API_KEY,
@@ -339,13 +341,13 @@ def ask_cloudflare(message, file_text="", image=None, search_results=None):
             user_message
         ],
         "max_tokens": OLLAMA_MAX_OUTPUT_TOKENS,
-        "temperature": 0.35
+        "temperature": 0.2
     }
     if image:
         # Cloudflare's Llama Vision REST API expects a data-URI image value.
         body["image"] = f"data:{image['mime_type']};base64,{image['data']}"
 
-    response = requests.post(
+    response = HTTP.post(
         _cloudflare_endpoint(model),
         headers={
             "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
@@ -379,7 +381,7 @@ def ask_ollama(message, file_text="", image=None, search_results=None):
     if image:
         user_message["images"] = [image["data"]]
 
-    response = requests.post(
+    response = HTTP.post(
         "https://ollama.com/api/chat",
         headers={
             "Authorization": f"Bearer {OLLAMA_API_KEY}",
@@ -392,7 +394,7 @@ def ask_ollama(message, file_text="", image=None, search_results=None):
                 user_message
             ],
             "stream": False,
-            "options": {"num_predict": OLLAMA_MAX_OUTPUT_TOKENS}
+            "options": {"num_predict": OLLAMA_MAX_OUTPUT_TOKENS, "temperature": 0.2}
         },
         timeout=(15, 120)
     )
@@ -429,10 +431,13 @@ def ask_gemini(message, file_text="", image=None, search_results=None):
             }
         })
 
-    response = requests.post(
+    response = HTTP.post(
         GEMINI_URL,
         headers={"x-goog-api-key": GEMINI_API_KEY},
-        json={"contents": [{"parts": parts}]},
+        json={
+            "contents": [{"parts": parts}],
+            "generationConfig": {"temperature": 0.2}
+        },
         timeout=45
     )
     response.raise_for_status()
@@ -466,7 +471,7 @@ def ask_groq(message, file_text="", image=None, search_results=None):
             "\n\nLive search results:\n" + format_search_results(search_results)
         )
 
-    response = requests.post(
+    response = HTTP.post(
         GROQ_URL,
         headers={
             "Authorization": f"Bearer {GROQ_API_KEY}",
@@ -478,7 +483,7 @@ def ask_groq(message, file_text="", image=None, search_results=None):
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_content}
             ],
-            "temperature": 0.5
+            "temperature": 0.2
         },
         timeout=45
     )
@@ -579,6 +584,7 @@ def health():
 
 @app.route("/chat", methods=["POST"])
 def chat():
+    chat_started = time.monotonic()
     message = (request.form.get("message") or "").strip()
     live_search_requested = (
         request.form.get("live_search", "false").lower() == "true"
@@ -631,6 +637,7 @@ def chat():
         )
 
         usage_now = get_live_usage()
+        logger.info("Chat request completed via %s in %.2f seconds", provider, time.monotonic() - chat_started)
 
         return jsonify({
             "answer": answer,
@@ -646,7 +653,7 @@ def chat():
         })
 
     except Exception as exc:
-        logger.exception("Chat generation failed")
+        logger.exception("Chat generation failed after %.2f seconds", time.monotonic() - chat_started)
         detail = str(exc)[:500]
         if image is not None:
             user_error = (
