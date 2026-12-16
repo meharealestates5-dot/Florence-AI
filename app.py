@@ -6,6 +6,7 @@ import json
 import time
 import base64
 import logging
+import secrets
 from urllib.parse import quote
 import requests
 from datetime import datetime
@@ -30,7 +31,9 @@ except Exception:
     DDGS = None
 
 app = Flask(__name__)
-app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-this-secret-in-render")
+# Set FLASK_SECRET_KEY in Render for stable, secure sessions across restarts.
+# The generated fallback is secure for a single process, but sessions reset on restart.
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or secrets.token_urlsafe(48)
 
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
 app.config["MAX_FORM_MEMORY_SIZE"] = 12 * 1024 * 1024
@@ -85,6 +88,11 @@ You are {ASSISTANT_NAME}, a helpful AI assistant.
 Your creator is {CREATOR_NAME}. Your creator's native place is {NATIVE_PLACE}.
 
 Answer accurately, clearly, and naturally.
+Reply in the same language as the user's latest message unless they request another language.
+Support general conversation, school subjects (Maths, Science, Social Studies, English, Tamil and GK), programming, writing, reasoning and practical explanations.
+For school questions, match the requested class/grade and answer length when provided. Explain calculations and science concepts step by step when useful.
+For coding questions, provide complete, runnable solutions when the user asks for code; explain important assumptions and avoid claiming code was tested unless it was.
+For factual questions, distinguish established facts from estimates or uncertainty. Never invent an answer merely to sound confident.
 Use concise, well-organized answers by default while still covering the user's question fully.
 Format answers with Markdown when useful: clear headings, short paragraphs, bullet lists, numbered steps, and simple tables.
 Use bold text sparingly for important terms. Avoid decorative symbols, repeated asterisks, unnecessary slashes, and artificial boxed sections.
@@ -334,8 +342,8 @@ def ask_cloudflare(message, file_text="", image=None, search_results=None):
         "temperature": 0.35
     }
     if image:
-        # Cloudflare's Llama Vision REST schema accepts the image as base64.
-        body["image"] = image["data"]
+        # Cloudflare's Llama Vision REST API expects a data-URI image value.
+        body["image"] = f"data:{image['mime_type']};base64,{image['data']}"
 
     response = requests.post(
         _cloudflare_endpoint(model),
@@ -643,8 +651,8 @@ def chat():
         if image is not None:
             user_error = (
                 "I received the image, but none of the configured vision providers "
-                "could analyse it. Check that GEMINI_API_KEY is valid and that "
-                "GEMINI_MODEL is a vision-capable model (for example gemini-2.5-flash), "
+                "could analyse it. Check that at least one vision-capable provider is "
+                "configured (Gemini, Cloudflare Vision, or image-enabled Ollama), "
                 "then try again."
             )
         else:
